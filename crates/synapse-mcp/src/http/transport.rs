@@ -2591,7 +2591,11 @@ fn router(
         )
         .route(
             "/chrome-debugger/native/message",
-            post(crate::chrome_debugger_bridge::http_message),
+            // Command results: the framework's 2 MB default refused large ones, which
+            // the extension treats as a lost daemon connection.
+            post(crate::chrome_debugger_bridge::http_message).layer(DefaultBodyLimit::max(
+                crate::chrome_debugger_bridge::MAX_NATIVE_MESSAGE_FROM_CHROME,
+            )),
         )
         .route(
             "/chrome-debugger/native/next",

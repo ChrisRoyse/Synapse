@@ -242,6 +242,7 @@ mod browser_field;
 mod browser_files;
 mod browser_frames;
 mod browser_network;
+mod browser_reading;
 mod browser_storage;
 mod capture_gif;
 mod data_cleaning;

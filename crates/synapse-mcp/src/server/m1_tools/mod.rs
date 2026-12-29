@@ -39,9 +39,9 @@ use super::{
     tool_router,
 };
 use crate::m1::{
-    BrowserTabsActivationVisualReadback, BrowserTabsMutation, BrowserTabsOperation,
-    CaptureRetryEvidence, ClipboardTimelineSample, FsTimelineEvent, effective_ocr_backend,
-    hidden_desktop_input_from_worker_snapshot,
+    BrowserEvaluateOutput, BrowserEvaluateOutputFormat, BrowserTabsActivationVisualReadback,
+    BrowserTabsMutation, BrowserTabsOperation, CaptureRetryEvidence, ClipboardTimelineSample,
+    FsTimelineEvent, effective_ocr_backend, hidden_desktop_input_from_worker_snapshot,
 };
 use crate::m3::activity_recorder::BrowserNavigationEvent;
 use crate::server::session_continuity::PersistedCdpTargetOwner;
@@ -3102,6 +3102,7 @@ impl SynapseService {
         );
         let session_id = require_target_session_id(&request_context)?;
         validate_browser_evaluate_params(&params.0)?;
+        let output_path = browser_evaluate_output_path(&params.0)?;
         // Element-scoped evaluation derives its CDP target from the element id;
         // it must agree with any explicit cdp_target_id.
         let element = params
@@ -3157,10 +3158,11 @@ impl SynapseService {
             "await_promise": await_promise,
             "return_by_value": return_by_value,
             "timeout_ms": timeout_ms,
+            "output_path": output_path.as_ref().map(|path| path.to_string_lossy()),
             "required_foreground": false,
         });
         self.audit_action_started_with_details_for_session(TOOL, &request_details, &session_id)?;
-        let result = self
+        let mut result = self
             .browser_evaluate_impl(
                 &session_id,
                 window_hwnd,
@@ -3174,6 +3176,12 @@ impl SynapseService {
                 timeout_ms,
             )
             .await;
+        if let Some(output_path) = output_path.as_deref() {
+            result = result.and_then(|mut response| {
+                write_browser_evaluate_output(&mut response, output_path, params.0.overwrite)?;
+                Ok(response)
+            });
+        }
         self.audit_action_result_for_session(TOOL, &result, &session_id)?;
         result.map(Json)
     }
@@ -8027,6 +8035,7 @@ impl SynapseService {
                 result_subtype: evaluated.result_subtype,
                 returned_by_value: evaluated.returned_by_value,
                 value: evaluated.value,
+                output: None,
                 description: evaluated.description,
                 unserializable_value: evaluated.unserializable_value,
                 readback_backend: if evaluated.readback_backend.trim().is_empty() {
@@ -8144,6 +8153,7 @@ impl SynapseService {
             result_subtype: evaluated.result_subtype,
             returned_by_value: evaluated.returned_by_value,
             value: evaluated.value,
+            output: None,
             description: evaluated.description,
             unserializable_value: evaluated.unserializable_value,
             readback_backend: readback_backend.to_owned(),
@@ -12996,6 +13006,88 @@ fn validate_browser_evaluate_params(params: &BrowserEvaluateParams) -> Result<()
         ));
     }
     resolve_browser_evaluate_timeout_ms(params.timeout_ms)?;
+    Ok(())
+}
+
+/// Resolves and checks `output_path` before any page code runs, with the same
+/// rules as screenshots: absolute, not a directory, no silent overwrite.
+fn browser_evaluate_output_path(
+    params: &BrowserEvaluateParams,
+) -> Result<Option<PathBuf>, ErrorData> {
+    let Some(raw_path) = params.output_path.as_deref() else {
+        if params.overwrite {
+            return Err(mcp_error(
+                error_codes::TOOL_PARAMS_INVALID,
+                "browser_evaluate overwrite requires output_path",
+            ));
+        }
+        return Ok(None);
+    };
+    if params.return_by_value == Some(false) {
+        return Err(mcp_error(
+            error_codes::TOOL_PARAMS_INVALID,
+            "browser_evaluate output_path needs the value; remove return_by_value=false",
+        ));
+    }
+    let path = screenshot_output_path(raw_path)?;
+    ensure_screenshot_path_available(&path, params.overwrite)?;
+    Ok(Some(path))
+}
+
+/// Moves the evaluated value into `output_path` and records what the file holds.
+fn write_browser_evaluate_output(
+    response: &mut BrowserEvaluateResponse,
+    output_path: &Path,
+    overwrite: bool,
+) -> Result<(), ErrorData> {
+    if let Some(unserializable) = response.unserializable_value.as_deref() {
+        return Err(mcp_error(
+            error_codes::ACTION_POSTCONDITION_FAILED,
+            format!(
+                "browser_evaluate ran, but its result {unserializable} has no JSON form, so nothing was written to {}",
+                output_path.display()
+            ),
+        ));
+    }
+    let (format, bytes) = match response.value.take() {
+        Value::String(text) => (BrowserEvaluateOutputFormat::Text, text.into_bytes()),
+        value => (
+            BrowserEvaluateOutputFormat::Json,
+            value.to_string().into_bytes(),
+        ),
+    };
+    let failed = |code, step: &str, error: std::io::Error| {
+        mcp_error(
+            code,
+            format!(
+                "browser_evaluate ran, but its result file {} failed to {step}: {error}",
+                output_path.display()
+            ),
+        )
+    };
+    super::operator_panic_boundary::ensure_mcp_mutation("browser_evaluate_before_output_write")?;
+    let temp_path = screenshot_temp_path(output_path);
+    std::fs::write(&temp_path, &bytes)
+        .map_err(|error| failed(error_codes::STORAGE_WRITE_FAILED, "write", error))?;
+    install_screenshot_file(&temp_path, output_path, overwrite)?;
+    let written = std::fs::read(output_path)
+        .map_err(|error| failed(error_codes::STORAGE_READ_FAILED, "read back", error))?;
+    if written != bytes {
+        return Err(mcp_error(
+            error_codes::STORAGE_WRITE_FAILED,
+            format!(
+                "browser_evaluate result file {} does not match the result it was written from",
+                output_path.display()
+            ),
+        ));
+    }
+    super::operator_panic_boundary::ensure_mcp_mutation("browser_evaluate_after_output_write")?;
+    response.output = Some(BrowserEvaluateOutput {
+        path: output_path.to_string_lossy().into_owned(),
+        format,
+        bytes_written: u64::try_from(written.len()).unwrap_or(u64::MAX),
+        sha256: sha256_hex(&written),
+    });
     Ok(())
 }
 

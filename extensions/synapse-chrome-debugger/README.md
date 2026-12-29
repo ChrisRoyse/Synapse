@@ -18,6 +18,30 @@ file inputs is ambiguous even when only one is visible. A disabled fieldset
 disables its controls according to the browser's `:disabled` rules.
 Use chooser interception for a page that creates its input on demand.
 
+## Reading background tabs (bridge 0.1.4)
+
+Chrome does not run IntersectionObserver callbacks in an inactive tab and
+throttles its timers, so infinite feeds and lazy sections never load there.
+
+- `browser_debugger` `operation=emulate` with `background_render: true` turns on
+  `Emulation.setFocusEmulationEnabled` for one tab. The page then reports itself
+  visible and focused and loads normally; the tab is not activated. The debugger
+  session stays attached (Chrome may show its debugging bar) until
+  `operation: "reset", domains: ["background_render"]`, the tab closes, or an
+  operator panic. Like all emulation it needs the `browser_debugger` profile.
+- `browser_dom` `operation=scroll_until_stable` steps through the largest scroll
+  container (or `selector`) and stops after `stable_rounds` arrivals at the end
+  without growth, or at `max_rounds` or `timeout_ms`. With
+  `background_render: true` it renders the tab only while it scrolls. If the
+  response says `visibility_state: "hidden"`, lazy content may not have loaded.
+- `browser_dom` `operation=text` returns rendered text without scripts or hidden
+  elements. Continue from `next_offset` until it is absent.
+- `browser_debugger` `operation=evaluate` with `output_path` writes the result to
+  a new file and returns its size and SHA-256 instead of the value.
+
+`Page.setWebLifecycleState` is not used: measured on Chrome 159 it leaves an
+inactive tab hidden, with no observer callbacks and throttled timers.
+
 ## Command lanes and deadlines (bridge 0.1.3)
 
 Commands for one tab run in the order they arrive. Commands for different tabs

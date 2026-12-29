@@ -6,6 +6,10 @@ use std::{
 };
 
 use super::browser_facades::merge_top_level_target;
+use super::browser_reading::{
+    BrowserScrollUntilStableParams, BrowserScrollUntilStableResponse, BrowserTextParams,
+    BrowserTextResponse,
+};
 use super::{
     ErrorData, Json, Parameters, SynapseService,
     m1_tools::{
@@ -126,6 +130,8 @@ pub enum BrowserDomOperation {
     Locate,
     Inspect,
     AriaSnapshot,
+    Text,
+    ScrollUntilStable,
 }
 
 impl BrowserDomOperation {
@@ -135,6 +141,8 @@ impl BrowserDomOperation {
             Self::Locate => "locate",
             Self::Inspect => "inspect",
             Self::AriaSnapshot => "aria_snapshot",
+            Self::Text => "text",
+            Self::ScrollUntilStable => "scroll_until_stable",
         }
     }
 }
@@ -167,6 +175,12 @@ pub struct BrowserDomParams {
     /// `operation=aria_snapshot`: accessibility tree readback.
     #[serde(default)]
     pub aria_snapshot: Option<BrowserAriaSnapshotParams>,
+    /// `operation=text`: rendered text of the page or one element, in pages.
+    #[serde(default)]
+    pub text: Option<BrowserTextParams>,
+    /// `operation=scroll_until_stable`: scroll until lazy content stops growing.
+    #[serde(default)]
+    pub scroll_until_stable: Option<BrowserScrollUntilStableParams>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -183,6 +197,10 @@ pub struct BrowserDomResponse {
     pub inspect: Option<BrowserInspectResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aria_snapshot: Option<BrowserAriaSnapshotResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<BrowserTextResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scroll_until_stable: Option<BrowserScrollUntilStableResponse>,
 }
 
 #[derive(Clone, Debug)]
@@ -427,7 +445,7 @@ struct AriaSnapshotBuild {
 #[tool_router(router = browser_assert_tool_router, vis = "pub(super)")]
 impl SynapseService {
     #[tool(
-        description = "Public DOM facade for the calling session's owned browser tab. operation=content returns serialized document HTML; operation=locate resolves Playwright-style selectors/ARIA locators; operation=inspect reads a single element's live DOM/form/actionability state; operation=aria_snapshot emits an accessibility tree. Each operation requires exactly its matching nested spec object and rejects extra operation specs. Target addressing (cdp_target_id/window_hwnd) may be supplied at the envelope top level as an alias for the selected nested spec's target; a conflicting nested value fails closed. Uses the existing target-scoped Chrome bridge/raw-CDP implementation paths, never activates Chrome, never uses OS foreground input, and never falls back to the human foreground tab."
+        description = "Public DOM facade for the calling session's owned browser tab. operation=content returns serialized document HTML; operation=locate resolves Playwright-style selectors/ARIA locators; operation=inspect reads a single element's live DOM/form/actionability state; operation=aria_snapshot emits an accessibility tree; operation=text returns the rendered text of the page or one selector in pages (offset/max_chars/next_offset); operation=scroll_until_stable scrolls the real scroll container until lazy content stops growing and reports counts and stop_reason. Each operation requires exactly its matching nested spec object and rejects extra operation specs. Target addressing (cdp_target_id/window_hwnd) may be supplied at the envelope top level as an alias for the selected nested spec's target; a conflicting nested value fails closed. Uses the existing target-scoped Chrome bridge/raw-CDP implementation paths, never activates Chrome, never uses OS foreground input, and never falls back to the human foreground tab."
     )]
     pub async fn browser_dom(
         &self,
@@ -481,6 +499,26 @@ impl SynapseService {
                 &mut spec.window_hwnd,
             )?;
         }
+        if let Some(spec) = params.text.as_mut() {
+            merge_top_level_target(
+                DOM_TOOL,
+                "text",
+                top_cdp_target_id.as_deref(),
+                top_window_hwnd,
+                &mut spec.cdp_target_id,
+                &mut spec.window_hwnd,
+            )?;
+        }
+        if let Some(spec) = params.scroll_until_stable.as_mut() {
+            merge_top_level_target(
+                DOM_TOOL,
+                "scroll_until_stable",
+                top_cdp_target_id.as_deref(),
+                top_window_hwnd,
+                &mut spec.cdp_target_id,
+                &mut spec.window_hwnd,
+            )?;
+        }
         let source_id = browser_dom_source_id(&params);
         validate_browser_dom_params(&params)?;
         tracing::info!(
@@ -491,6 +529,40 @@ impl SynapseService {
             "tool.invocation kind=browser_dom"
         );
         match operation {
+            BrowserDomOperation::Text => {
+                let spec = params.text.unwrap_or_default();
+                let text = self
+                    .browser_text(&spec, &request_context)
+                    .await
+                    .map_err(|error| {
+                        browser_dom_delegate_error(
+                            operation,
+                            source_id.clone(),
+                            error,
+                            "check the selector with browser_dom operation=locate, or omit it to read the page",
+                        )
+                    })?;
+                let mut response = browser_dom_response(operation, None, None, None, None);
+                response.text = Some(text);
+                Ok(Json(response))
+            }
+            BrowserDomOperation::ScrollUntilStable => {
+                let spec = params.scroll_until_stable.unwrap_or_default();
+                let scrolled = self
+                    .browser_scroll_until_stable(&spec, &request_context)
+                    .await
+                    .map_err(|error| {
+                        browser_dom_delegate_error(
+                            operation,
+                            source_id.clone(),
+                            error,
+                            "check the selector with browser_dom operation=locate, or omit it to use the largest scroll container",
+                        )
+                    })?;
+                let mut response = browser_dom_response(operation, None, None, None, None);
+                response.scroll_until_stable = Some(scrolled);
+                Ok(Json(response))
+            }
             BrowserDomOperation::Content => {
                 let spec = params.content.ok_or_else(|| {
                     browser_dom_facade_error(
@@ -944,6 +1016,8 @@ fn validate_browser_dom_params(params: &BrowserDomParams) -> Result<(), ErrorDat
         ("locate", params.locate.is_some()),
         ("inspect", params.inspect.is_some()),
         ("aria_snapshot", params.aria_snapshot.is_some()),
+        ("text", params.text.is_some()),
+        ("scroll_until_stable", params.scroll_until_stable.is_some()),
     ];
     let supplied = fields
         .iter()
@@ -979,6 +1053,8 @@ fn browser_dom_response(
         locate: locate.map(redact_browser_locate_response_urls),
         inspect: inspect.map(redact_browser_inspect_response_urls),
         aria_snapshot: aria_snapshot.map(redact_browser_aria_snapshot_response_urls),
+        text: None,
+        scroll_until_stable: None,
     }
 }
 
@@ -1054,6 +1130,16 @@ fn browser_dom_source_id(params: &BrowserDomParams) -> String {
                 )
             })
             .unwrap_or_else(|| "missing_aria_snapshot_spec".to_owned()),
+        BrowserDomOperation::Text => params
+            .text
+            .as_ref()
+            .map(|spec| browser_dom_target_source(spec.window_hwnd, spec.cdp_target_id.as_deref()))
+            .unwrap_or_else(|| "missing_text_spec".to_owned()),
+        BrowserDomOperation::ScrollUntilStable => params
+            .scroll_until_stable
+            .as_ref()
+            .map(|spec| browser_dom_target_source(spec.window_hwnd, spec.cdp_target_id.as_deref()))
+            .unwrap_or_else(|| "missing_scroll_until_stable_spec".to_owned()),
     }
 }
 

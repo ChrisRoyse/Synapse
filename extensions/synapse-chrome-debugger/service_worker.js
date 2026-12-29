@@ -1,6 +1,6 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-29-tab-lanes-v1";
-const BRIDGE_DECLARED_BUILD_SHA256 = "d07ee56ee9a3317176bbf447d810b6385d5d737fc038686c81127512118b1884";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-29-background-reading-v1";
+const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
 // default preserves the historical fixed 5000 ms wall; agents may raise it up to
@@ -30,6 +30,9 @@ const COMMAND_CAPABILITIES = Object.freeze([
   "activateTab",
   "pageVitals",
   "pageContent",
+  "pageText",
+  "backgroundRender",
+  "scrollUntilStable",
   "pageScreenshot",
   "pagePdf",
   "setContent",
@@ -131,6 +134,8 @@ const DEVICE_BASELINE_BY_TAB = new Map();
 const GEOLOCATION_OVERRIDE_BY_TAB = new Map();
 const LOCALE_BASELINE_BY_TAB = new Map();
 const MEDIA_BASELINE_BY_TAB = new Map();
+// Tabs whose persistent debugger session keeps focus emulation on.
+const BACKGROUND_RENDER_TABS = new Set();
 const NETWORK_BASELINE_BY_TAB = new Map();
 const INIT_SCRIPT_DEBUGGER_SESSIONS = new Map();
 const BINDING_DEBUGGER_SESSIONS = new Map();
@@ -669,6 +674,9 @@ function commandRequiresExternalPopupSuppression(kind) {
     "setFieldValue",
     "pageVitals",
     "pageContent",
+    "pageText",
+    "backgroundRender",
+    "scrollUntilStable",
     "setContent",
     "ariaSnapshot",
     "assertPoll",
@@ -2305,6 +2313,7 @@ function pruneDurableOwnerLedgerForClosedTab(tabId) {
   BINDING_DEBUGGER_SESSIONS.delete(tabId);
   DIALOG_DEBUGGER_SESSIONS.delete(tabId);
   FILE_CHOOSER_DEBUGGER_SESSIONS.delete(tabId);
+  BACKGROUND_RENDER_TABS.delete(tabId);
   CLOCK_INSTALLED_TABS.delete(tabId);
   VIEWPORT_BASELINE_BY_TAB.delete(tabId);
   DEVICE_BASELINE_BY_TAB.delete(tabId);
@@ -2861,6 +2870,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   BINDING_DEBUGGER_SESSIONS.delete(tabId);
   DIALOG_DEBUGGER_SESSIONS.delete(tabId);
   FILE_CHOOSER_DEBUGGER_SESSIONS.delete(tabId);
+  BACKGROUND_RENDER_TABS.delete(tabId);
   CLOCK_INSTALLED_TABS.delete(tabId);
   VIEWPORT_BASELINE_BY_TAB.delete(tabId);
   DEVICE_BASELINE_BY_TAB.delete(tabId);
@@ -2874,6 +2884,7 @@ if (chrome.debugger?.onDetach?.addListener) {
   chrome.debugger.onDetach.addListener((source, reason) => {
     if (Number.isInteger(source?.tabId)) {
       INIT_SCRIPT_DEBUGGER_SESSIONS.delete(source.tabId);
+      BACKGROUND_RENDER_TABS.delete(source.tabId);
       markBindingDebuggerDetached(source.tabId);
       markDialogDebuggerDetached(source.tabId);
       markFileChooserDebuggerDetached(source.tabId);
@@ -3029,6 +3040,12 @@ async function handleCommand(command) {
       result = await handleFrames(params);
     } else if (kind === "pageContent") {
       result = await handlePageContent(params);
+    } else if (kind === "pageText") {
+      result = await handlePageText(params);
+    } else if (kind === "backgroundRender") {
+      result = await handleBackgroundRender(params);
+    } else if (kind === "scrollUntilStable") {
+      result = await handleScrollUntilStable(params);
     } else if (kind === "pageScreenshot") {
       result = await handlePageScreenshot(params);
     } else if (kind === "pagePdf") {
@@ -3907,6 +3924,347 @@ async function handlePageVitals(params) {
     page_vitals: pageVitals,
     target_candidate_count: selected.targetCandidateCount,
     target_selection_reason: selected.selectionReason
+  };
+}
+
+const PAGE_TEXT_DEFAULT_CHARS = 20000;
+const PAGE_TEXT_MAX_CHARS = 200000;
+
+function boundedInteger(value, fallback, min, max, name) {
+  if (value === undefined || value === null) return fallback;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw bridgeError(ERROR_ACTION_TARGET_INVALID, `${name} must be an integer from ${min} through ${max}`);
+  }
+  return number;
+}
+
+// Runs a function in the top frame and unwraps its {ok, error_code} result.
+async function runTopFrameFunction(tabId, func, arg, label, mutates) {
+  const details = { target: { tabId, frameIds: [0] }, func, args: [arg] };
+  let injected;
+  try {
+    injected = mutates
+      ? await executeScriptMutation(details, label)
+      : await quarantineGuardedExecuteScript(details);
+  } catch (error) {
+    if (error?.code) throw error;
+    throw bridgeError(
+      ERROR_CHROME_SCRIPTING_EXECUTE_FAILED,
+      `chrome.scripting.executeScript ${label}(${tabId}) failed: ${errorMessage(error)}`
+    );
+  }
+  const frame = frameExecutionResults(injected).find((item) => item.result) || null;
+  if (!frame) {
+    throw bridgeError(ERROR_CHROME_SCRIPTING_EXECUTE_FAILED, `${label} returned no structured result`);
+  }
+  if (!frame.result.ok) {
+    throw bridgeError(
+      String(frame.result.error_code || ERROR_CHROME_SCRIPTING_EXECUTE_FAILED),
+      `${label} failed: ${String(frame.result.error_detail || "")}`
+    );
+  }
+  return { ...frame.result, document_id: frame.document_id };
+}
+
+async function handlePageText(params) {
+  const selected = await selectTabTarget(params, { requireTargetId: true });
+  const read = await runTopFrameFunction(selected.tabId, readCleanTextInPage, {
+    selector: stringOrNull(params.selector),
+    offset: boundedInteger(params.offset, 0, 0, Number.MAX_SAFE_INTEGER, "offset"),
+    maxChars: boundedInteger(params.maxChars, PAGE_TEXT_DEFAULT_CHARS, 1, PAGE_TEXT_MAX_CHARS, "maxChars")
+  }, "pageText", false);
+  const state = await tabPageState(selected.tabId, selected.target);
+  return {
+    target_id: state.target_id || selected.target.id,
+    url: state.url || "",
+    title: state.title || "",
+    ready_state: state.ready_state || "",
+    match_count: read.match_count,
+    text: read.text,
+    text_len: read.text_len,
+    offset: read.offset,
+    returned: read.returned,
+    next_offset: read.next_offset,
+    readback_backend: "chrome.scripting.executeScript(innerText)"
+  };
+}
+
+function readCleanTextInPage({ selector, offset, maxChars }) {
+  let matches;
+  try {
+    matches = selector ? Array.from(document.querySelectorAll(selector)) : [document.body || document.documentElement];
+  } catch (error) {
+    return { ok: false, error_code: "CHROME_DOM_SELECTOR_INVALID", error_detail: String(error?.message || error) };
+  }
+  const root = matches[0];
+  if (!root) {
+    return { ok: false, error_code: "CHROME_DOM_ELEMENT_NOT_FOUND", error_detail: `no element matches ${JSON.stringify(selector)}` };
+  }
+  const raw = typeof root.innerText === "string" ? root.innerText : String(root.textContent || "");
+  const chars = Array.from(raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u200b\u2060\ufeff]/g, "")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim());
+  const page = chars.slice(offset, offset + maxChars);
+  const end = offset + page.length;
+  return {
+    ok: true,
+    match_count: matches.length,
+    text: page.join(""),
+    text_len: chars.length,
+    offset,
+    returned: page.length,
+    next_offset: page.length && end < chars.length ? end : null
+  };
+}
+
+// Emulation.setFocusEmulationEnabled makes an inactive tab report
+// visibilityState=visible, run IntersectionObserver callbacks and rAF, and
+// stops hidden-page timer throttling, without activating the tab. It lasts
+// only as long as the debugger session that set it, so the session is kept.
+// (Page.setWebLifecycleState changes none of these.)
+async function handleBackgroundRender(params) {
+  requireDebuggerApiAvailable("backgroundRender", params);
+  const selected = await selectTabTarget(params, { requireTargetId: true });
+  const tabId = selected.tabId;
+  const operation = String(params.operation || "");
+  if (operation !== "set" && operation !== "reset") {
+    throw bridgeError(ERROR_ACTION_TARGET_INVALID, "backgroundRender operation must be set or reset");
+  }
+  const waitTimeoutMs = normalizeWaitTimeout(params.waitTimeoutMs);
+  const before = await pageVisibilityState(tabId);
+  if (operation === "set") {
+    await enableBackgroundRender(tabId);
+  } else {
+    await disableBackgroundRender(tabId);
+  }
+  let after = await pageVisibilityState(tabId);
+  const deadline = Date.now() + waitTimeoutMs;
+  while (operation === "set" && after !== "visible" && Date.now() < deadline) {
+    await sleep(50);
+    after = await pageVisibilityState(tabId);
+  }
+  if (operation === "set" && after !== "visible") {
+    await disableBackgroundRender(tabId);
+    throw bridgeError(
+      ERROR_EXTENSION_TIMEOUT,
+      `backgroundRender enabled focus emulation but tab ${tabId} still reported ${after} after ${waitTimeoutMs}ms; it was turned off again`
+    );
+  }
+  const state = await tabPageState(tabId, selected.target);
+  return {
+    target_id: state.target_id || selected.target.id,
+    url: state.url || "",
+    title: state.title || "",
+    ready_state: state.ready_state || "",
+    enabled: BACKGROUND_RENDER_TABS.has(tabId),
+    tab_active: Boolean(state.active),
+    visibility_before: before,
+    visibility_after: after,
+    debugger_session_kept: persistentDebuggerSessionIsAttached(tabId),
+    readback_backend: "chrome.debugger Emulation.setFocusEmulationEnabled + chrome.scripting document.visibilityState"
+  };
+}
+
+async function enableBackgroundRender(tabId) {
+  const attachment = await attachDebuggerForCommand(tabId);
+  try {
+    await sendDebuggerCommand(attachment.debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    BACKGROUND_RENDER_TABS.add(tabId);
+    await recordLedgerDebuggerTab(tabId);
+  } catch (error) {
+    BACKGROUND_RENDER_TABS.delete(tabId);
+    if (attachment.shouldDetach) await detachQuietly(attachment.debuggee, "backgroundRender");
+    throw error;
+  }
+}
+
+async function disableBackgroundRender(tabId) {
+  // Read ownership from the ledger too: it outlives a worker restart, the
+  // in-memory session maps do not.
+  if (!BACKGROUND_RENDER_TABS.has(tabId) && !DURABLE_OWNER_LEDGER.debuggerTabs.includes(tabId)) return;
+  const attachment = await attachDebuggerForCommand(tabId);
+  await sendDebuggerCommand(attachment.debuggee, "Emulation.setFocusEmulationEnabled", { enabled: false });
+  BACKGROUND_RENDER_TABS.delete(tabId);
+  const sessionStillNeeded = persistentDebuggerSessionIsAttached(tabId) ||
+    ["initScripts", "bindings"].some((field) =>
+      DURABLE_OWNER_LEDGER[field].some((entry) => entry.tabId === tabId)) ||
+    ["dialogTabs", "fileChooserTabs"].some((field) => DURABLE_OWNER_LEDGER[field].includes(tabId));
+  if (sessionStillNeeded) return;
+  await detachQuietly(attachment.debuggee, "backgroundRender");
+  removeLedgerDebuggerTab(tabId);
+  await persistDurableOwnerLedger({ mergeLiveOwners: true });
+}
+
+async function detachQuietly(debuggee, label) {
+  try {
+    await chrome.debugger.detach(debuggee);
+  } catch (error) {
+    console.warn(`Synapse chrome.debugger detach failed for ${label} tab ${debuggee.tabId}: ${errorMessage(error)}`);
+  }
+}
+
+const SCROLL_STEP_PAUSE_MS = 80;
+const SCROLL_FRAME_WAIT_MS = 1500;
+
+// Scrolls the real scroll container to its end in viewport steps (so content
+// that loads on the way is not skipped), waits for growth, and stops after
+// stableRounds arrivals at the end without growth. The loop runs here, not in
+// the page, because hidden pages throttle their own timers.
+async function handleScrollUntilStable(params) {
+  const selected = await selectTabTarget(params, { requireTargetId: true });
+  const tabId = selected.tabId;
+  const maxRounds = boundedInteger(params.maxRounds, 20, 1, 200, "maxRounds");
+  const stableRounds = boundedInteger(params.stableRounds, 3, 1, 20, "stableRounds");
+  const settleMs = boundedInteger(params.settleMs, 1000, 50, 10000, "settleMs");
+  const timeoutMs = boundedInteger(params.timeoutMs, 30000, 1000, 120000, "timeoutMs");
+  const locator = {
+    selector: stringOrNull(params.selector),
+    itemSelector: stringOrNull(params.itemSelector)
+  };
+  const startedAt = Date.now();
+  const remainingMs = () => timeoutMs - (Date.now() - startedAt);
+  const probe = (move) => runTopFrameFunction(tabId, scrollContainerInPage, { ...locator, move, frameWaitMs: SCROLL_FRAME_WAIT_MS }, "scrollUntilStable", true);
+  const visibilityBefore = await pageVisibilityState(tabId);
+  let attachment = null;
+  let first = null;
+  let last = null;
+  let rounds = 0;
+  let steps = 0;
+  let stable = 0;
+  let stopReason = null;
+  let visibility = visibilityBefore;
+  try {
+    if (params.backgroundRender === true && visibilityBefore !== "visible") {
+      requireDebuggerApiAvailable("scrollUntilStable", params);
+      attachment = await attachDebuggerForCommand(tabId);
+      await sendDebuggerCommand(attachment.debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    }
+    visibility = await pageVisibilityState(tabId);
+    first = last = await probe("start");
+    const grew = (from, to) => to.scroll_height !== from.scroll_height || to.item_count !== from.item_count;
+    while (!stopReason) {
+      // An observer that already fired needs the end to leave and re-enter view.
+      if (stable > 0) last = await probe("back");
+      const roundStart = last;
+      let current = last;
+      do {
+        current = await probe("forward");
+        steps += 1;
+        await sleep(SCROLL_STEP_PAUSE_MS);
+      } while (!current.at_end && current.document_id === first.document_id && remainingMs() > 0);
+      const settleUntil = Date.now() + Math.min(settleMs, Math.max(0, remainingMs()));
+      while (current.document_id === first.document_id && !grew(roundStart, current) && Date.now() < settleUntil) {
+        await sleep(Math.min(100, Math.max(1, settleUntil - Date.now())));
+        current = await probe("none");
+      }
+      last = current;
+      rounds += 1;
+      stable = grew(roundStart, current) ? 0 : stable + 1;
+      if (current.document_id !== first.document_id) stopReason = "navigated";
+      else if (stable >= stableRounds) stopReason = "stable";
+      else if (remainingMs() <= 0) stopReason = "timeout";
+      else if (rounds >= maxRounds) stopReason = "max_rounds";
+    }
+  } finally {
+    if (attachment) {
+      try {
+        await sendDebuggerCommand(attachment.debuggee, "Emulation.setFocusEmulationEnabled", { enabled: false });
+      } finally {
+        if (attachment.shouldDetach) await detachQuietly(attachment.debuggee, "scrollUntilStable");
+      }
+    }
+  }
+  const state = await tabPageState(tabId, selected.target);
+  return {
+    target_id: state.target_id || selected.target.id,
+    url: state.url || "",
+    title: state.title || "",
+    ready_state: state.ready_state || "",
+    stop_reason: stopReason,
+    rounds,
+    scroll_steps: steps,
+    stable_rounds: stable,
+    container: last.container,
+    container_scrollable: last.scrollable,
+    at_end: last.at_end,
+    scroll_height_before: first.scroll_height,
+    scroll_height_after: last.scroll_height,
+    item_count_before: first.item_count,
+    item_count_after: last.item_count,
+    visibility_state: visibility,
+    background_render_used: Boolean(attachment),
+    elapsed_ms: Date.now() - startedAt,
+    readback_backend: "chrome.scripting.executeScript(scroll container geometry)"
+  };
+}
+
+async function scrollContainerInPage({ selector, itemSelector, move, frameWaitMs }) {
+  const scrolls = (element) => element === document.scrollingElement
+    ? element.scrollHeight > innerHeight + 1
+    : element.scrollHeight > element.clientHeight + 1 &&
+      /auto|scroll|overlay/.test(getComputedStyle(element).overflowY);
+  const area = (element) => {
+    if (element === document.scrollingElement) return innerWidth * innerHeight;
+    const box = element.getBoundingClientRect();
+    return Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0)) *
+      Math.max(0, Math.min(box.bottom, innerHeight) - Math.max(box.top, 0));
+  };
+  const largest = (elements) => elements.filter(scrolls)
+    .reduce((best, element) => (!best || area(element) > area(best) ? element : best), null);
+  // Isolated-world cache: one command keeps one container unless the page drops it.
+  let container = move === "start" ? null : globalThis.__synapseScrollContainer;
+  try {
+    if (!container?.isConnected) {
+      if (selector) {
+        const root = document.querySelector(selector);
+        if (!root) {
+          return { ok: false, error_code: "CHROME_DOM_ELEMENT_NOT_FOUND", error_detail: `no element matches ${JSON.stringify(selector)}` };
+        }
+        container = scrolls(root) ? root : largest(Array.from(root.querySelectorAll("*")));
+        for (let up = root.parentElement; !container && up; up = up.parentElement) {
+          if (scrolls(up)) container = up;
+        }
+      } else {
+        container = largest([document.scrollingElement, ...document.querySelectorAll("body *")].filter(Boolean));
+      }
+      container = container || document.scrollingElement || document.documentElement;
+      globalThis.__synapseScrollContainer = container;
+    }
+    if (itemSelector) container.querySelector(itemSelector);
+  } catch (error) {
+    return { ok: false, error_code: "CHROME_DOM_SELECTOR_INVALID", error_detail: String(error?.message || error) };
+  }
+  const view = container === document.scrollingElement ? innerHeight : container.clientHeight;
+  const step = Math.max(50, Math.floor(view * 0.9));
+  if (move === "forward" || move === "back") {
+    container.scrollTo({ top: container.scrollTop + (move === "back" ? -step : step), behavior: "instant" });
+    // IntersectionObserver samples once per rendered frame, and a background tab
+    // renders only a few per second: moving on sooner hides the move from it.
+    if (document.visibilityState === "visible") {
+      await new Promise((resolve) => {
+        const cap = setTimeout(resolve, frameWaitMs);
+        requestAnimationFrame(() => {
+          clearTimeout(cap);
+          setTimeout(resolve, 0);
+        });
+      });
+    }
+  }
+  const id = container.id ? `#${container.id}` : "";
+  return {
+    ok: true,
+    container: `${container.tagName.toLowerCase()}${id}`,
+    scrollable: scrolls(container),
+    scroll_height: container.scrollHeight,
+    item_count: itemSelector
+      ? container.querySelectorAll(itemSelector).length
+      : container.getElementsByTagName("*").length,
+    at_end: container.scrollTop + view >= container.scrollHeight - 2
   };
 }
 
@@ -6686,8 +7044,7 @@ async function dispatchPagePdf(tabId, request) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     const result = await sendDebuggerCommand(debuggee, "Page.printToPDF", {
       landscape: request.landscape,
       displayHeaderFooter: request.displayHeaderFooter,
@@ -8220,8 +8577,7 @@ async function dispatchCdpTextInput(tabId, action, text) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     if (action === "set_text" && text.length === 0) {
       await sendDebuggerCommand(debuggee, "Input.dispatchKeyEvent", {
         type: "rawKeyDown",
@@ -9178,8 +9534,7 @@ async function dispatchDeviceEmulationSet(tabId, descriptor) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.setUserAgentOverride", {
       userAgent: descriptor.user_agent
     });
@@ -9224,8 +9579,7 @@ async function dispatchDeviceEmulationReset(tabId, restoredUserAgent) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.clearDeviceMetricsOverride", {});
     await sendDebuggerCommand(debuggee, "Emulation.setDeviceMetricsOverride", {
       width: 0,
@@ -9275,8 +9629,7 @@ async function dispatchGeolocationEmulationSet(tabId, origin, requested, permiss
   let attached = false;
   let permissionMethod = `Browser.setPermission(${permissionSetting})`;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     try {
       await sendDebuggerCommand(debuggee, "Browser.setPermission", {
         permission: { name: "geolocation" },
@@ -9330,8 +9683,7 @@ async function dispatchGeolocationEmulationReset(tabId, origin) {
   let attached = false;
   let permissionMethod = "Browser.setPermission(prompt)";
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.clearGeolocationOverride", {});
     try {
       await sendDebuggerCommand(debuggee, "Browser.setPermission", {
@@ -9368,8 +9720,7 @@ async function dispatchLocaleEmulationSet(tabId, requested) {
   let attached = false;
   const methods = [];
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     if (requested.locale) {
       await sendDebuggerCommand(debuggee, "Emulation.setLocaleOverride", {
         locale: requested.locale
@@ -9407,8 +9758,7 @@ async function dispatchLocaleEmulationReset(tabId) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.setLocaleOverride", {});
     await sendDebuggerCommand(debuggee, "Emulation.setTimezoneOverride", {
       timezoneId: ""
@@ -9438,8 +9788,7 @@ async function dispatchMediaEmulationSet(tabId, requested) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     const features = [];
     if (requested.color_scheme) {
       features.push({ name: "prefers-color-scheme", value: requested.color_scheme });
@@ -9476,8 +9825,7 @@ async function dispatchMediaEmulationReset(tabId) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.setEmulatedMedia", {
       media: "",
       features: []
@@ -9507,8 +9855,7 @@ async function dispatchNetworkConditionsSet(tabId, requested) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Network.enable", {});
     const params = {
       offline: Boolean(requested.offline),
@@ -9545,8 +9892,7 @@ async function dispatchNetworkConditionsReset(tabId) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Network.enable", {});
     await sendDebuggerCommand(debuggee, "Network.emulateNetworkConditions", {
       offline: false,
@@ -9601,8 +9947,7 @@ async function dispatchViewportBaselineRestore(tabId, requested) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Emulation.setDeviceMetricsOverride", {
       width: requested.width,
       height: requested.height,
@@ -9636,8 +9981,7 @@ async function dispatchViewportEmulation(tabId, operation, params) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     if (operation === "set") {
       await sendDebuggerCommand(debuggee, "Emulation.setDeviceMetricsOverride", params);
       return {
@@ -12220,8 +12564,7 @@ async function dispatchCdpInput(tabId, action, point, options = {}) {
   let attached = false;
   let touchEmulationEnabled = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     if (action === "hover") {
       await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
@@ -12324,8 +12667,7 @@ async function dispatchCdpInputMouseDrag(tabId, sourcePoint, targetPoint, steps,
   const dispatched = [];
   const delayMs = steps > 0 && durationMs > 0 ? Math.max(0, Math.floor(durationMs / steps)) : 0;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x: sourcePoint.x,
@@ -12411,8 +12753,7 @@ async function dispatchRealHtml5Drop(tabId, targetPoint, params) {
   const protocolVersion = "1.3";
   let attached = false;
   try {
-    await chrome.debugger.attach(debuggee, protocolVersion);
-    attached = true;
+    attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
     const dispatched = [];
     for (const type of ["dragEnter", "dragOver", "drop"]) {
       await sendDebuggerCommand(debuggee, "Input.dispatchDragEvent", {
@@ -12740,7 +13081,8 @@ async function maybeDetachInitScriptDebuggerSession(tabId, debuggee, identifier)
     return false;
   }
   INIT_SCRIPT_DEBUGGER_SESSIONS.delete(tabId);
-  if (bindingSessionHasActiveNames(tabId) || dialogSessionIsActive(tabId) || fileChooserSessionIsActive(tabId)) {
+  if (BACKGROUND_RENDER_TABS.has(tabId) || bindingSessionHasActiveNames(tabId) ||
+      dialogSessionIsActive(tabId) || fileChooserSessionIsActive(tabId)) {
     return false;
   }
   try {
@@ -12772,6 +13114,7 @@ function fileChooserSessionIsAttached(tabId) {
 
 function persistentDebuggerSessionIsAttached(tabId) {
   return INIT_SCRIPT_DEBUGGER_SESSIONS.has(tabId) ||
+    BACKGROUND_RENDER_TABS.has(tabId) ||
     bindingSessionIsAttached(tabId) ||
     dialogSessionIsAttached(tabId) ||
     fileChooserSessionIsAttached(tabId);
@@ -12846,7 +13189,8 @@ async function addBindingToSession(debuggee, session, name, executionContextName
 }
 
 async function detachBindingDebuggerSession(tabId, debuggee, session) {
-  if (hasActiveInitScriptDebuggerSession(tabId) || dialogSessionIsActive(tabId) || fileChooserSessionIsActive(tabId)) {
+  if (BACKGROUND_RENDER_TABS.has(tabId) || hasActiveInitScriptDebuggerSession(tabId) ||
+      dialogSessionIsActive(tabId) || fileChooserSessionIsActive(tabId)) {
     return false;
   }
   try {
@@ -13799,6 +14143,7 @@ async function handleOperatorPanicCleanup(params) {
         );
       }
       removeLedgerDebuggerTab(tabId);
+      BACKGROUND_RENDER_TABS.delete(tabId);
       INIT_SCRIPT_DEBUGGER_SESSIONS.delete(tabId);
       BINDING_DEBUGGER_SESSIONS.delete(tabId);
       DIALOG_DEBUGGER_SESSIONS.delete(tabId);

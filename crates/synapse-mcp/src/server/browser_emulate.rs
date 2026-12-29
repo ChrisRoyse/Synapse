@@ -11,6 +11,7 @@ use super::{
     tool, tool_router,
 };
 use crate::m1::mcp_error;
+use crate::server::url_redaction::redact_url_for_public_readback;
 use rmcp::{RoleServer, schemars::JsonSchema, service::RequestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +40,7 @@ pub enum BrowserEmulateDomain {
     Locale,
     Media,
     Network,
+    BackgroundRender,
 }
 
 impl BrowserEmulateDomain {
@@ -50,6 +52,7 @@ impl BrowserEmulateDomain {
             Self::Locale,
             Self::Media,
             Self::Network,
+            Self::BackgroundRender,
         ]
     }
 
@@ -61,6 +64,7 @@ impl BrowserEmulateDomain {
             Self::Locale => "locale",
             Self::Media => "media",
             Self::Network => "network",
+            Self::BackgroundRender => "background_render",
         }
     }
 }
@@ -102,6 +106,13 @@ pub struct BrowserEmulateParams {
     /// Offline/throttled network conditions override.
     #[serde(default)]
     pub network: Option<BrowserEmulateNetwork>,
+    /// `true` makes this inactive tab behave as visible and focused without
+    /// activating it: IntersectionObserver lazy loading runs and hidden-page
+    /// timer throttling stops. Lasts, with its debugger session, until
+    /// `operation=reset` with `domains=["background_render"]` or the tab closes.
+    /// Normal Chrome bridge tabs only.
+    #[serde(default)]
+    pub background_render: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -217,12 +228,13 @@ struct NormalizedBrowserEmulateParams {
     locale: Option<BrowserEmulateLocale>,
     media: Option<BrowserEmulateMedia>,
     network: Option<BrowserEmulateNetwork>,
+    background_render: bool,
 }
 
 #[tool_router(router = browser_emulate_tool_router, vis = "pub(super)")]
 impl SynapseService {
     #[tool(
-        description = "Set or reset multiple target-scoped browser emulation overrides in one call for the calling session's owned browser tab. Raw CDP targets use the CDP emulation domains directly; normal Chrome bridge chrome-tab:* targets use the already-open authenticated Chrome profile's viewportEmulation, deviceEmulation, geolocationEmulation, localeEmulation, mediaEmulation, and networkConditions lanes with same-target MAIN-world readback. operation=set accepts nested viewport, device, geolocation, locale, media, and network sections and returns each domain's same-target readback; viewport and device are mutually exclusive because device includes viewport metrics. operation=reset clears the listed domains, or all domains when domains is empty. Target-scoped and foreground-capable without activating the human OS foreground tab; never falls back to the human foreground tab. Use page text/evaluate/network readback as independent manual FSV evidence."
+        description = "Set or reset multiple target-scoped browser emulation overrides in one call for the calling session's owned browser tab. Raw CDP targets use the CDP emulation domains directly; normal Chrome bridge chrome-tab:* targets use the already-open authenticated Chrome profile's viewportEmulation, deviceEmulation, geolocationEmulation, localeEmulation, mediaEmulation, and networkConditions lanes with same-target MAIN-world readback. operation=set accepts nested viewport, device, geolocation, locale, media, and network sections and returns each domain's same-target readback; viewport and device are mutually exclusive because device includes viewport metrics. background_render=true (normal bridge only) makes the inactive tab behave as visible and focused until it is reset, so IntersectionObserver lazy loading runs without activating the tab. operation=reset clears the listed domains, or all domains when domains is empty. Target-scoped and foreground-capable without activating the human OS foreground tab; never falls back to the human foreground tab. Use page text/evaluate/network readback as independent manual FSV evidence."
     )]
     pub async fn browser_emulate(
         &self,
@@ -289,6 +301,11 @@ impl SynapseService {
             }
             return Err(browser_raw_cdp_required_error(TOOL, window_hwnd));
         };
+        if params.background_render {
+            return Err(invalid(
+                "background_render is only available for normal Chrome bridge chrome-tab targets",
+            ));
+        }
         super::operator_panic_boundary::ensure_mcp_mutation(
             "browser_emulate_before_raw_domain_command",
         )?;
@@ -483,6 +500,14 @@ impl SynapseService {
                                     .await
                                     .map_err(|error| emulate_error(*domain, error))?;
                             results.push(domain_result(*domain, params.operation, result)?);
+                        }
+                        // Never set on this transport, so there is nothing to clear.
+                        BrowserEmulateDomain::BackgroundRender => {
+                            results.push(domain_result(
+                                *domain,
+                                params.operation,
+                                json!({"enabled": false}),
+                            )?);
                         }
                         BrowserEmulateDomain::Network => {
                             let result = synapse_a11y::cdp_reset_network_conditions(
@@ -701,6 +726,15 @@ impl SynapseService {
                         result,
                     )?);
                 }
+                if params.background_render {
+                    results.push(
+                        bridge_background_render(window_hwnd, cdp_target_id, params.operation)
+                            .await?,
+                    );
+                    super::operator_panic_boundary::ensure_mcp_mutation(
+                        "browser_emulate_after_bridge_background_render_command",
+                    )?;
+                }
             }
             BrowserEmulateOperation::Reset => {
                 for domain in &params.domains {
@@ -708,6 +742,10 @@ impl SynapseService {
                         "browser_emulate_before_bridge_reset_domain",
                     )?;
                     let result = match domain {
+                        BrowserEmulateDomain::BackgroundRender => {
+                            bridge_background_render(window_hwnd, cdp_target_id, params.operation)
+                                .await?
+                        }
                         BrowserEmulateDomain::Viewport => domain_result(
                             *domain,
                             params.operation,
@@ -918,6 +956,9 @@ fn validate_browser_emulate_set_params(
         validate_network(network)?;
         domains.push(BrowserEmulateDomain::Network);
     }
+    if params.background_render {
+        domains.push(BrowserEmulateDomain::BackgroundRender);
+    }
     if domains.is_empty() {
         return Err(invalid(
             "operation=set requires at least one override section",
@@ -932,6 +973,7 @@ fn validate_browser_emulate_set_params(
         locale: params.locale.clone(),
         media: params.media.clone(),
         network: params.network.clone(),
+        background_render: params.background_render,
     })
 }
 
@@ -944,6 +986,7 @@ fn validate_browser_emulate_reset_params(
         || params.locale.is_some()
         || params.media.is_some()
         || params.network.is_some()
+        || params.background_render
     {
         return Err(invalid(
             "override sections are only valid for operation=set",
@@ -972,6 +1015,7 @@ fn validate_browser_emulate_reset_params(
         locale: None,
         media: None,
         network: None,
+        background_render: false,
     })
 }
 
@@ -1237,6 +1281,34 @@ fn validate_network_connection_type(value: &str) -> Result<(), ErrorData> {
             "network.connection_type must be one of none, cellular2g, cellular3g, cellular4g, bluetooth, ethernet, wifi, wimax or other",
         ))
     }
+}
+
+async fn bridge_background_render(
+    window_hwnd: i64,
+    cdp_target_id: &str,
+    operation: BrowserEmulateOperation,
+) -> Result<BrowserEmulateDomainResult, ErrorData> {
+    let domain = BrowserEmulateDomain::BackgroundRender;
+    let bridge_operation = match operation {
+        BrowserEmulateOperation::Set => "set",
+        BrowserEmulateOperation::Reset => "reset",
+    };
+    let result = crate::chrome_debugger_bridge::background_render(
+        window_hwnd,
+        cdp_target_id,
+        bridge_operation,
+        DEFAULT_BRIDGE_WAIT_TIMEOUT_MS,
+    )
+    .await
+    .map_err(|error| emulate_bridge_error(domain, error))?;
+    domain_result(domain, operation, redact_result_url(result))
+}
+
+fn redact_result_url(mut result: Value) -> Value {
+    if let Some(url) = result.get("url").and_then(Value::as_str) {
+        result["url"] = json!(redact_url_for_public_readback(url));
+    }
+    result
 }
 
 fn domain_result(

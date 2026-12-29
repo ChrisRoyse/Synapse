@@ -603,6 +603,11 @@ fn effective_target_from_value(value: &Value, source: &'static str) -> Option<Va
         ("locate", "structured_content.locate"),
         ("inspect", "structured_content.inspect"),
         ("aria_snapshot", "structured_content.aria_snapshot"),
+        ("text", "structured_content.text"),
+        (
+            "scroll_until_stable",
+            "structured_content.scroll_until_stable",
+        ),
         ("capture", "structured_content.capture"),
         ("current", "structured_content.current"),
     ] {

@@ -249,6 +249,15 @@ fn browser_evaluate_spec_schema() -> Value {
                 "type": "array",
                 "description": "JSON arguments; expression is then called as a function with them."
             },
+            "output_path": {
+                "type": "string",
+                "description": "Absolute file path. Writes the result there (strings as text, else JSON) and returns output{path,format,bytes_written,sha256} with value=null. For large results."
+            },
+            "overwrite": {
+                "type": "boolean",
+                "default": false,
+                "description": "Allow output_path to replace an existing file."
+            },
             "element_id": {
                 "type": "string",
                 "description": "Raw CDP only: call expression as fn(element, ...args)."
@@ -311,7 +320,7 @@ fn browser_debugger_input_schema() -> Arc<Map<String, Value>> {
             "network_har": loose_object_schema("Spec for operation=network_har."),
             "network_overrides": loose_object_schema("Spec for operation=network_overrides."),
             "route": loose_object_schema("Spec for operation=route."),
-            "emulate": loose_object_schema("Spec for operation=emulate."),
+            "emulate": loose_object_schema("Spec for operation=emulate: operation=set|reset with viewport, device, geolocation, locale, media, network, or background_render=true (inactive tab renders and lazy-loads as if visible; undo with operation=reset, domains=[\"background_render\"])."),
             "expose_binding": loose_object_schema("Spec for operation=expose_binding."),
             "drag": loose_object_schema("Spec for operation=drag."),
             "drop": loose_object_schema("Spec for operation=drop.")

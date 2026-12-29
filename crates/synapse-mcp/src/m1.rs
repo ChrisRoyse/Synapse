@@ -1949,6 +1949,33 @@ pub struct BrowserEvaluateParams {
     #[serde(default, alias = "timeoutMs")]
     #[schemars(range(min = 50, max = 120000))]
     pub timeout_ms: Option<u32>,
+    /// Write the result to this absolute file path instead of returning it: a
+    /// string result as its UTF-8 text, anything else as JSON. The response then
+    /// has `value: null` and an `output` byte/hash readback. The path follows the
+    /// screenshot rules and is checked before the expression runs.
+    #[serde(default)]
+    pub output_path: Option<String>,
+    /// Replace an existing file at `output_path`. Defaults to false.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEvaluateOutputFormat {
+    Text,
+    Json,
+}
+
+/// Readback of a `browser_evaluate` result file.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserEvaluateOutput {
+    pub path: String,
+    pub format: BrowserEvaluateOutputFormat,
+    pub bytes_written: u64,
+    /// SHA-256 of the file as read back from disk.
+    pub sha256: String,
 }
 
 /// Response for `browser_evaluate`. The evaluated value plus the page context it
@@ -1976,8 +2003,11 @@ pub struct BrowserEvaluateResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_subtype: Option<String>,
     pub returned_by_value: bool,
-    /// Serialized JSON value when `returned_by_value`; JSON `null` otherwise.
+    /// Serialized JSON value when `returned_by_value`; JSON `null` otherwise, and
+    /// when the value was written to `output`.
     pub value: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<BrowserEvaluateOutput>,
     /// Engine string rendering for non-by-value handles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,

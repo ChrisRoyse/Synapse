@@ -38,9 +38,9 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-29-tab-lanes-v1";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-29-background-reading-v1";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
-    "d07ee56ee9a3317176bbf447d810b6385d5d737fc038686c81127512118b1884";
+    "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
 const REQUIRED_DIRECT_HTTP_CAPABILITIES: &[&str] = &[
     "alarmReconnect",
@@ -59,6 +59,9 @@ const REQUIRED_DIRECT_HTTP_CAPABILITIES: &[&str] = &[
     "openTab",
     "pageVitals",
     "pageContent",
+    "pageText",
+    "backgroundRender",
+    "scrollUntilStable",
     "pageScreenshot",
     "pagePdf",
     "setContent",
@@ -147,6 +150,7 @@ const READ_ONLY_COMMAND_KINDS: &[&str] = &[
     "targetInfo",
     "targetInfoPageText",
     "pageContent",
+    "pageText",
     "pageVitals",
     "frames",
     "locateElements",
@@ -195,7 +199,7 @@ const MIN_MAINTENANCE_RECONNECT_PAUSE_MS: u64 = 1_000;
 const MAX_MAINTENANCE_RECONNECT_PAUSE_MS: u64 = 900_000;
 const RELOAD_RECONNECT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const NATIVE_DAEMON_RECONNECT_DELAY: Duration = Duration::from_secs(1);
-const MAX_NATIVE_MESSAGE_FROM_CHROME: usize = 64 * 1024 * 1024;
+pub const MAX_NATIVE_MESSAGE_FROM_CHROME: usize = 64 * 1024 * 1024;
 const MAX_NATIVE_MESSAGE_TO_CHROME: usize = 1024 * 1024;
 const UNKNOWN_NATIVE_HOST_ID_FRAGMENT: &str = "unknown chrome debugger native host_id";
 const INSTALL_GUIDANCE: &str = "install the bundled Synapse Chrome extension with scripts\\install-synapse-chrome-debugger.ps1; the installer deploys the bridge to %LOCALAPPDATA%\\synapse\\chrome-extension\\<build-id> and auto-loads that stable unpacked directory into the already-open active Chrome profile while refusing to launch a second Chrome profile; the normal end-user bridge uses chrome.tabs/chrome.scripting/chrome.downloads/chrome.webNavigation/chrome.webRequest over direct localhost WebSocket plus chrome.alarms MV3 reconnect wake, exposes debugger-free pageScreenshot capture through chrome.tabs.captureVisibleTab stitching, exposes chrome.downloads list/wait/event capture for browser_downloads save/move, exposes browser_file_upload with target-scoped DOM.setFileInputFiles/Page.fileChooserOpened for session-owned Chrome bridge tabs, and has explicit browser_debugger-profile chrome.debugger lanes for target-scoped hover/tap/active-tab drag, Page.printToPDF PDF rendering, Runtime.evaluate page evaluation, Page.addScriptToEvaluateOnNewDocument init scripts, Runtime.addBinding/Runtime.bindingCalled binding capture, Page.handleJavaScriptDialog dialog handling, viewport emulation, device emulation, geolocation emulation, locale/timezone emulation, media emulation, and network conditions plus inactive-tab synthetic mouse drag and HTML5 DataTransfer drag dispatch; browser_debugger facade operations require profile operation=set profile=browser_debugger with confirm_break_glass=true and a reason; it never uses nativeMessaging or helper Chrome windows; expected_extension_id=leoocgnkjnplbfdbklajepahofecgfbk";
@@ -7930,6 +7934,48 @@ pub async fn set_field_value(
             "decode Chrome debugger setFieldValue response: {error}"
         ))
     })
+}
+
+/// Sends one of the tab-scoped commands whose result the MCP layer decodes.
+async fn tab_command(
+    kind: &'static str,
+    hwnd: i64,
+    target_id: &str,
+    mut params: Value,
+) -> Result<Value, ChromeDebuggerBridgeError> {
+    ensure_normal_bridge_external_popup_suppressed(hwnd, kind)?;
+    params["hwnd"] = json!(hwnd);
+    params["targetIdHint"] = json!(target_id);
+    bridge().send_command(kind, params).await
+}
+
+pub async fn page_text(
+    hwnd: i64,
+    target_id: &str,
+    selector: Option<&str>,
+    offset: u64,
+    max_chars: u32,
+) -> Result<Value, ChromeDebuggerBridgeError> {
+    let params = json!({"selector": selector, "offset": offset, "maxChars": max_chars});
+    tab_command("pageText", hwnd, target_id, params).await
+}
+
+pub async fn scroll_until_stable(
+    hwnd: i64,
+    target_id: &str,
+    params: Value,
+) -> Result<Value, ChromeDebuggerBridgeError> {
+    tab_command("scrollUntilStable", hwnd, target_id, params).await
+}
+
+pub async fn background_render(
+    hwnd: i64,
+    target_id: &str,
+    operation: &str,
+    wait_timeout_ms: u64,
+) -> Result<Value, ChromeDebuggerBridgeError> {
+    let params = json!({"operation": operation, "waitTimeoutMs": wait_timeout_ms});
+    tab_command("backgroundRender", hwnd, target_id, params).await
 }
 
 pub async fn page_content(

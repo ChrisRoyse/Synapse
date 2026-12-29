@@ -70,7 +70,7 @@ Source-of-truth observation, OCR, screenshots, window enumeration, and the CDP/C
 | `browser_adopt_active_tab` | Adopt foreground Chromium tab as session target | `window_hwnd?` | session target binding |
 | `cdp_navigate_tab` | Navigate/reload/back/forward owned tab | `action` (req), `url?`, `window_hwnd?`, `cdp_target_id?`, `wait_timeout_ms?`, `ignore_cache?` | navigates tab |
 | `cdp_activate_tab` | Activate (foreground) a tab | `window_hwnd?`, `cdp_target_id?`, `wait_timeout_ms?` | activates tab |
-| `browser_evaluate` | Eval JS in owned tab | `expression` (req), `cdp_target_id?`, `window_hwnd?`, `element_id?`, `args?`, `await_promise=true`, `return_by_value=true` | runs JS |
+| `browser_evaluate` | Eval JS in owned tab | `expression` (req), `cdp_target_id?`, `window_hwnd?`, `element_id?`, `args?`, `await_promise=true`, `return_by_value=true`, `timeout_ms=5000` (50..120000), `output_path?`, `overwrite=false` | runs JS; may write a file |
 | `browser_expose_binding` | Add/read/remove a `window` binding fn | `operation` (Add), `name` (req), `cdp_target_id?`, `window_hwnd?`, `execution_context_name?`, `since_seq?`, `max_calls=200` | injects/reads binding |
 | `browser_file_upload` | Set/clear file inputs or intercept a pending file chooser in normal Chrome | `operation` (SetFiles), `files?`, one of `selector?`/`element_id?`/`active_element`, `since_seq?`, `limit=20`, target params | validates local files; uses `DOM.setFileInputFiles` and `Page.fileChooserOpened`; never opens an OS file picker |
 | `browser_add_init_script` | Add/remove a Playwright-style init script | `operation` (Add), `source?`, `identifier?`, `world_name?`, `include_command_line_api=false`, `run_immediately=false`, `cdp_target_id?`, `window_hwnd?` | mutates page init |
@@ -293,7 +293,7 @@ All target a session-owned tab via `cdp_target_id?` + `window_hwnd?` (default ac
 | `browser_handle_dialog` | browser_dialog.rs | Read/accept/dismiss JS dialogs via raw CDP or normal Chrome bridge | `operation` (Status), `default_policy?`, `prompt_text?`, `since_seq?`, `limit=20` |
 | `browser_drag` | browser_dnd.rs | Drag element->element (CDP mouse default) | `source_selector`, `target_selector` (req), `mode?`, `steps=12`, `duration_ms=350`, `auto_wait=true` |
 | `browser_drop` | browser_dnd.rs | HTML5 DragEvent drop (mode=mouse optional) | same `BrowserDndParams` (default mode Html5) |
-| `browser_emulate` | browser_emulate.rs | Set/reset emulation overrides (viewport/device/geolocation/locale/media/network) in one call; subsumes the former single-domain browser_resize/device/geolocation/locale/media tools (#1348) | `operation` (Set), `domains` (req), `viewport?`/`device?`/`geolocation?`/`locale?`/`media?`/`network?` |
+| `browser_emulate` | browser_emulate.rs | Set/reset emulation overrides (viewport/device/geolocation/locale/media/network/background_render) in one call; subsumes the former single-domain browser_resize/device/geolocation/locale/media tools (#1348) | `operation` (Set), `domains` (req), `viewport?`/`device?`/`geolocation?`/`locale?`/`media?`/`network?` |
 | `browser_set_value` | browser_field.rs | Replace field text via safe Chrome bridge | `text` (req), `selector?`, `active_element=false` |
 | `browser_fill_form` | browser_field.rs | Fill multiple fields in one ordered call | `fields` (req, 1–200), `continue_on_error=false`, `wait_timeout_ms=5000` |
 | `browser_frames` | browser_frames.rs | Enumerate composed frame tree | target params only |

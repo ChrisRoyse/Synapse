@@ -12,6 +12,14 @@
 
 ## Unreleased
 
+- `browser_debugger` emulate accepts `background_render=true`: an inactive tab
+  renders and lazy-loads as if visible, without being activated, until reset.
+- `browser_dom` gained `text` (rendered text of a page or selector, in pages)
+  and `scroll_until_stable` (scrolls the real container until content stops
+  growing, with counts and a stop reason).
+- `browser_debugger` evaluate accepts `output_path` to write a large result to a
+  file with byte count and SHA-256. Bridge results over 2 MB no longer drop the
+  extension connection.
 - Chrome Bridge 0.1.3 runs commands for different tabs concurrently. A slow
   `browser_debugger` evaluate no longer makes navigation, tab listing or
   evaluates on other tabs time out. Order within one tab is unchanged.

@@ -56,7 +56,7 @@ Removed status means removed from the normal public surface. It does not always 
 | `process` | `list`, `launch`, `history` |
 | `browser_tabs` | `list`, `select`, `new`, `close` |
 | `browser_nav` | `navigate`, `reload`, `back`, `forward` |
-| `browser_dom` | `content`, `locate`, `inspect`, `aria_snapshot` |
+| `browser_dom` | `content`, `locate`, `inspect`, `aria_snapshot`, `text`, `scroll_until_stable` |
 | `browser_form` | `set_value`, `fill` |
 | `browser_wait` | `for_condition` |
 | `browser_capture` | `screenshot`, `downloads` |
