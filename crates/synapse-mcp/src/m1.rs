@@ -1327,10 +1327,23 @@ pub struct BrowserTabsMutation {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BrowserWindowChoice {
+    /// Reissue browser_tabs list with this window_hwnd to enumerate its tabs.
+    pub window_hwnd: i64,
+    pub process_name: String,
+    pub window_title: String,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BrowserTabsResponse {
     pub session_id: String,
     pub operation: BrowserTabsOperation,
-    pub window_hwnd: i64,
+    /// Absent during read-only discovery when no window has been selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_hwnd: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub window_choices: Vec<BrowserWindowChoice>,
     pub transport: String,
     pub endpoint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

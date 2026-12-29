@@ -1,5 +1,23 @@
 # Synapse Chrome Bridge
 
+## Browser discovery, editors and uploads (bridge 0.1.2, Synapse 0.1.1)
+
+If an unbound `browser_tabs` list returns `window_choices`, pick a window
+by title and process and repeat the list with its numeric `window_hwnd`.
+The discovery response omits the selected handle and contains no tabs.
+Use the matching tab's handle and target id for selection. Synapse will
+never bind a target just because it appeared first in discovery.
+
+For a contenteditable made of block paragraphs or divs, pass one newline
+per block boundary. An empty paragraph between two text paragraphs is
+represented by two newlines. The bridge still checks the actual text.
+
+For `browser_debugger` operation `file_upload`, use a unique selector or
+element id for a hidden native file input. A selector matching two enabled
+file inputs is ambiguous even when only one is visible. A disabled fieldset
+disables its controls according to the browser's `:disabled` rules.
+Use chooser interception for a page that creates its input on demand.
+
 This unpacked MV3 extension lets the Synapse daemon inspect and control the
 user's normal Chrome profile through a direct localhost WebSocket from the
 extension service worker to the Synapse daemon. The normal end-user bridge is

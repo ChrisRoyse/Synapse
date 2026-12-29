@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 — 2026-12-28
+
+- An unbound `browser_tabs` list now returns `window_choices` when there are
+  multiple ambiguous background Chromium windows. Repeat the list with the
+  desired numeric `window_hwnd`. No target is bound by discovery.
+- Chrome Bridge 0.1.2 reads paragraph boundaries in rich-text editors without
+  counting visual paragraph spacing. Exact content verification still applies.
+- Direct uploads support explicitly addressed hidden file controls. Disabled
+  controls and ambiguous selectors are rejected.
+
 ## Unreleased
 
 - Added the shared-daemon architecture so many agents can use Synapse at once

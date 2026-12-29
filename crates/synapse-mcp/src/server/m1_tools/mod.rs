@@ -165,6 +165,27 @@ fn operator_panic_rollback_failed(
     )
 }
 
+// Only an unbound read-only list may return a choice instead of selecting
+// a window. All other callers require the existing ownership decision.
+enum BrowserWindowLookup {
+    Selected(BrowserTabsWindowResolution),
+    #[cfg(windows)]
+    Choices(Vec<ForegroundContext>),
+}
+
+impl BrowserWindowLookup {
+    fn selected(self) -> Result<BrowserTabsWindowResolution, ErrorData> {
+        match self {
+            Self::Selected(resolution) => Ok(resolution),
+            #[cfg(windows)]
+            Self::Choices(_) => Err(mcp_error(
+                error_codes::TOOL_INTERNAL_ERROR,
+                "unexpected window choices for a single-window operation",
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct BrowserTabsWindowResolution {
     context: ForegroundContext,
@@ -1026,12 +1047,15 @@ impl SynapseService {
         );
         let session_id = require_target_session_id(&request_context)?;
         let validation = validate_browser_downloads_params(params.0)?;
-        let window_resolution = self.resolve_browser_tabs_window_context(
-            TOOL,
-            &session_id,
-            validation.params.window_hwnd,
-            true,
-        )?;
+        let window_resolution = self
+            .resolve_browser_tabs_window_context(
+                TOOL,
+                &session_id,
+                validation.params.window_hwnd,
+                true,
+                false,
+            )?
+            .selected()?;
         let window_context = window_resolution.context;
         let used_human_os_foreground_window = window_resolution.used_human_os_foreground_window;
         let request_details = json!({
@@ -2710,7 +2734,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "List or manage tabs in an already-open Chromium browser window through the normal Chrome bridge without debugger attach or OS foreground input (#1298/#1188). operation=list enumerates tabs and is the default; operation=select binds a listed tab as this MCP session target; operation=activate makes a listed tab active/highlighted inside its existing Chrome window without session target binding and fails closed if the requested Chrome window becomes the human OS foreground during the background activation; operation=new opens a background tab through the existing cdp_open_tab path; operation=close closes a same-session-owned tab through cdp_close_tab ownership checks. Human foreground is only an explicit discovery source for list/select when no session target/window is supplied; activate/new/close require an active/explicit browser context. Each row includes a ready-to-pass set_target payload with kind=cdp and cdp_target_id=chrome-tab:<id>."
+        description = "List or manage tabs in an already-open Chromium browser window through the normal Chrome bridge without debugger attach or OS foreground input (#1298/#1188). operation=list (default) returns window_choices when several background windows are unowned and ambiguous; repeat list with the chosen numeric window_hwnd to enumerate tabs; operation=select binds a listed tab as this MCP session target; operation=activate makes a listed tab active/highlighted inside its existing Chrome window without session target binding and fails closed if the requested Chrome window becomes the human OS foreground during the background activation; operation=new opens a background tab through the existing cdp_open_tab path; operation=close closes a same-session-owned tab through cdp_close_tab ownership checks. Human foreground is only an explicit discovery source for list/select when no session target/window is supplied; activate/new/close require an active/explicit browser context. Each row includes a ready-to-pass set_target payload with kind=cdp and cdp_target_id=chrome-tab:<id>."
     )]
     pub async fn browser_tabs(
         &self,
@@ -2749,7 +2773,45 @@ impl SynapseService {
             &session_id,
             params.window_hwnd,
             allow_passive_chromium_discovery,
+            params.operation == BrowserTabsOperation::List,
         )?;
+        #[cfg(windows)]
+        if let BrowserWindowLookup::Choices(windows) = window_resolution {
+            let count = u32::try_from(windows.len()).unwrap_or(u32::MAX);
+            let details = json!({"operation": "list", "window_discovery_source": "passive_window_choices",
+                "chromium_window_candidate_count": count, "required_foreground": false});
+            self.audit_action_started_with_details_for_session(TOOL, &details, &session_id)?;
+            let result = Ok(BrowserTabsResponse {
+                session_id: session_id.clone(),
+                operation: BrowserTabsOperation::List,
+                window_hwnd: None,
+                window_choices: windows
+                    .into_iter()
+                    .map(|window| crate::m1::BrowserWindowChoice {
+                        window_hwnd: window.hwnd,
+                        process_name: window.process_name,
+                        window_title: window.window_title,
+                    })
+                    .collect(),
+                transport: "native_window_discovery".to_owned(),
+                endpoint: String::new(),
+                chrome_window_id: None,
+                chrome_window_focused: None,
+                chrome_window_state: None,
+                chrome_window_selection_reason: "choose_window_hwnd_then_list".to_owned(),
+                chrome_window_candidate_count: count,
+                chrome_window_non_focused_count: count,
+                target_count: 0,
+                active_tab_count: 0,
+                used_human_os_foreground_window: false,
+                source_of_truth: "visible Chromium windows, no tab query or binding".to_owned(),
+                mutation: None,
+                tabs: Vec::new(),
+            });
+            self.audit_action_result_for_session(TOOL, &result, &session_id)?;
+            return result.map(Json);
+        }
+        let window_resolution = window_resolution.selected()?;
         let window_context = window_resolution.context.clone();
         if !allow_human_foreground_target && window_resolution.used_human_os_foreground_window {
             return Err(mcp_error(
@@ -2882,12 +2944,15 @@ impl SynapseService {
         let _authority_gate = self
             .lock_session_authority_for_tool(TOOL, &session_id)
             .await?;
-        let window_resolution = self.resolve_browser_tabs_window_context(
-            TOOL,
-            &session_id,
-            params.0.window_hwnd,
-            false,
-        )?;
+        let window_resolution = self
+            .resolve_browser_tabs_window_context(
+                TOOL,
+                &session_id,
+                params.0.window_hwnd,
+                false,
+                false,
+            )?
+            .selected()?;
         let window_context = window_resolution.context;
         let used_human_os_foreground_window = window_resolution.used_human_os_foreground_window;
         let request_details = json!({
@@ -7057,7 +7122,8 @@ impl SynapseService {
         session_id: &str,
         window_hwnd: Option<i64>,
         allow_passive_chromium_discovery: bool,
-    ) -> Result<BrowserTabsWindowResolution, ErrorData> {
+        list_choices: bool,
+    ) -> Result<BrowserWindowLookup, ErrorData> {
         let explicit_or_session_resolution = if let Some(hwnd) = window_hwnd {
             Some((
                 validate_target_window_context(hwnd)?,
@@ -7096,6 +7162,16 @@ impl SynapseService {
                 } else if allow_passive_chromium_discovery {
                     let candidates = passive_chromium_window_candidates(tool, Some(&context))?;
                     let session_owned = self.session_owned_chromium_windows(session_id)?;
+                    if list_choices
+                        && candidates.len() > 1
+                        && !candidates.iter().any(|candidate| {
+                            session_owned
+                                .iter()
+                                .any(|owner| owner.hwnd == candidate.hwnd)
+                        })
+                    {
+                        return Ok(BrowserWindowLookup::Choices(candidates));
+                    }
                     let (selected, discovery_source, candidate_count) =
                         decide_passive_chromium_window(tool, &context, candidates, &session_owned)?;
                     (selected, false, discovery_source, candidate_count)
@@ -7112,12 +7188,12 @@ impl SynapseService {
                 ),
             ));
         }
-        Ok(BrowserTabsWindowResolution {
+        Ok(BrowserWindowLookup::Selected(BrowserTabsWindowResolution {
             context,
             used_human_os_foreground_window,
             discovery_source,
             chromium_window_candidate_count: candidate_count,
-        })
+        }))
     }
 
     #[cfg(not(windows))]
@@ -7127,7 +7203,8 @@ impl SynapseService {
         _session_id: &str,
         _window_hwnd: Option<i64>,
         _allow_passive_chromium_discovery: bool,
-    ) -> Result<BrowserTabsWindowResolution, ErrorData> {
+        _list_choices: bool,
+    ) -> Result<BrowserWindowLookup, ErrorData> {
         Err(mcp_error(
             error_codes::A11Y_NOT_AVAILABLE,
             format!("{tool} is only available on Windows in this build"),
@@ -7209,6 +7286,7 @@ impl SynapseService {
                 .await
             }
             BrowserTabsOperation::Select => {
+                let hwnd = window_context.hwnd;
                 let mut response = self
                     .browser_tabs_impl(
                         session_id,
@@ -7234,13 +7312,12 @@ impl SynapseService {
                         mcp_error(
                             error_codes::ACTION_TARGET_INVALID,
                             format!(
-                                "browser_tabs operation=select could not find target {requested:?} in listed tabs for window {:#x}",
-                                response.window_hwnd
+                                "browser_tabs operation=select could not find target {requested:?} in listed tabs for window {hwnd:#x}"
                             ),
                         )
                     })?;
                 let current = TargetWire::Cdp {
-                    window_hwnd: response.window_hwnd,
+                    window_hwnd: hwnd,
                     cdp_target_id: selected.cdp_target_id.clone(),
                 };
                 super::operator_panic_boundary::ensure_mcp_mutation(
@@ -7249,7 +7326,7 @@ impl SynapseService {
                 let previous = self.set_session_target_authority_locked(
                     session_id,
                     SessionTarget::Cdp {
-                        window_hwnd: response.window_hwnd,
+                        window_hwnd: hwnd,
                         cdp_target_id: selected.cdp_target_id.clone(),
                     },
                 )?;
@@ -7322,7 +7399,7 @@ impl SynapseService {
                             error_codes::ACTION_TARGET_INVALID,
                             format!(
                                 "browser_tabs operation=activate could not find target {requested:?} in listed tabs for window {:#x}; refusing to activate a tab outside the requested Chrome window",
-                                before_response.window_hwnd
+                                window_context.hwnd
                             ),
                         )
                     })?;
@@ -7724,7 +7801,8 @@ impl SynapseService {
         Ok(BrowserTabsResponse {
             session_id: session_id.to_owned(),
             operation,
-            window_hwnd: window_context.hwnd,
+            window_hwnd: Some(window_context.hwnd),
+            window_choices: Vec::new(),
             transport: "chrome_tabs_extension".to_owned(),
             endpoint,
             chrome_window_id: listed.chrome_window_id,
@@ -7784,7 +7862,7 @@ impl SynapseService {
         let active_tab = select_single_active_browser_tab(&tabs)?.clone();
         validate_cdp_target_id(&active_tab.cdp_target_id)?;
         let current = TargetWire::Cdp {
-            window_hwnd: tabs.window_hwnd,
+            window_hwnd: active_tab.window_hwnd,
             cdp_target_id: active_tab.cdp_target_id.clone(),
         };
         super::operator_panic_boundary::ensure_mcp_mutation(
@@ -7793,7 +7871,7 @@ impl SynapseService {
         let previous = self.set_session_target_authority_locked(
             session_id,
             SessionTarget::Cdp {
-                window_hwnd: tabs.window_hwnd,
+                window_hwnd: active_tab.window_hwnd,
                 cdp_target_id: active_tab.cdp_target_id.clone(),
             },
         )?;
@@ -7814,7 +7892,7 @@ impl SynapseService {
         tracing::info!(
             code = "BROWSER_ACTIVE_TAB_ADOPTED",
             session_id = %session_id,
-            hwnd = tabs.window_hwnd,
+            hwnd = active_tab.window_hwnd,
             endpoint = %tabs.endpoint,
             cdp_target_id = %active_tab.cdp_target_id,
             tab_id = active_tab.tab_id,
@@ -7824,7 +7902,7 @@ impl SynapseService {
         );
         Ok(BrowserAdoptActiveTabResponse {
             session_id: session_id.to_owned(),
-            window_hwnd: tabs.window_hwnd,
+            window_hwnd: active_tab.window_hwnd,
             transport: tabs.transport,
             endpoint: tabs.endpoint,
             cdp_target_id: active_tab.cdp_target_id.clone(),
@@ -12282,14 +12360,14 @@ fn select_single_active_browser_tab(
         [] => Err(mcp_error(
             error_codes::ACTION_TARGET_INVALID,
             format!(
-                "browser_adopt_active_tab found no active Chrome tab for window {:#x}; target_count={}",
+                "browser_adopt_active_tab found no active Chrome tab for window {:?}; target_count={}",
                 tabs.window_hwnd, tabs.target_count
             ),
         )),
         many => Err(mcp_error(
             error_codes::ACTION_TARGET_INVALID,
             format!(
-                "browser_adopt_active_tab refused ambiguous active tab state for window {:#x}: active_tab_count={} target_count={}",
+                "browser_adopt_active_tab refused ambiguous active tab state for window {:?}: active_tab_count={} target_count={}",
                 tabs.window_hwnd,
                 many.len(),
                 tabs.target_count

@@ -7827,11 +7827,22 @@ async function cdpTextInputTargetInPage(request) {
   }
 
   function readContentEditableValue(element) {
-    const textContent = String(element.textContent ?? "");
-    if (textContent.length === 0) {
-      return "";
+    // CDP insertText splits a paragraph into siblings. innerText includes
+    // paragraph margins as extra line breaks. Count actual boundaries and
+    // treat a lone BR in an empty block as Chrome's caret placeholder.
+    const root = element;
+    const blocks = Array.from(root.childNodes);
+    if (blocks.length && blocks.every(node =>
+      (node.nodeName === "P" || node.nodeName === "DIV") &&
+      node.getClientRects().length && getComputedStyle(node).display === "block"
+    )) {
+      return blocks.map(block =>
+        block.childNodes.length === 1 && block.firstChild.nodeName === "BR"
+          ? "" : block.innerText
+      ).join("\n");
     }
-    return String(element.innerText || textContent || "");
+    const textContent = String(root.textContent ?? "");
+    return textContent.length ? String(root.innerText || textContent) : "";
   }
 
   function isElementEnabled(element) {
@@ -14137,8 +14148,7 @@ function fileUploadResolveInputInPage(request) {
   function isFileInput(element) {
     return element instanceof HTMLInputElement &&
       String(element.getAttribute("type") || "").toLowerCase() === "file" &&
-      !element.disabled &&
-      isVisible(element);
+      element.isConnected && !element.matches(":disabled");
   }
 
   let element = null;
@@ -14149,22 +14159,24 @@ function fileUploadResolveInputInPage(request) {
     } catch (error) {
       throw new Error(`selector ${JSON.stringify(selector)} is invalid: ${error && error.message || error}`);
     }
+    // A custom upload button often hides its native control. An explicit
+    // locator can address it, but never choose among multiple file controls.
     const inputs = nodes.filter(isFileInput);
     if (inputs.length === 0) {
-      throw new Error(`selector ${JSON.stringify(selector)} matched ${nodes.length} node(s), 0 enabled visible file inputs`);
+      throw new Error(`selector ${JSON.stringify(selector)} matched ${nodes.length} node(s), 0 enabled file inputs`);
     }
     if (inputs.length > 1) {
-      throw new Error(`selector ${JSON.stringify(selector)} matched ${inputs.length} enabled visible file inputs; refine the selector`);
+      throw new Error(`selector ${JSON.stringify(selector)} matched ${inputs.length} enabled file inputs; refine the selector`);
     }
     element = inputs[0];
   } else if (elementPath) {
     element = elementByPath(elementPath);
     if (!isFileInput(element)) {
-      throw new Error(`element path ${JSON.stringify(elementPath)} did not resolve to an enabled visible input[type=file]`);
+      throw new Error(`element path ${JSON.stringify(elementPath)} did not resolve to an enabled input[type=file]`);
     }
   } else if (activeElement) {
     element = document.activeElement;
-    if (!isFileInput(element)) {
+    if (!isFileInput(element) || !isVisible(element)) {
       throw new Error("activeElement is not an enabled visible input[type=file]");
     }
   }
@@ -19734,11 +19746,22 @@ function readActiveElementInPage() {
   };
 
   function readContentEditableValue(el) {
-    const textContent = String(el.textContent ?? "");
-    if (textContent.length === 0) {
-      return "";
+    // CDP insertText splits a paragraph into siblings. innerText includes
+    // paragraph margins as extra line breaks. Count actual boundaries and
+    // treat a lone BR in an empty block as Chrome's caret placeholder.
+    const root = el;
+    const blocks = Array.from(root.childNodes);
+    if (blocks.length && blocks.every(node =>
+      (node.nodeName === "P" || node.nodeName === "DIV") &&
+      node.getClientRects().length && getComputedStyle(node).display === "block"
+    )) {
+      return blocks.map(block =>
+        block.childNodes.length === 1 && block.firstChild.nodeName === "BR"
+          ? "" : block.innerText
+      ).join("\n");
     }
-    return String(el.innerText || textContent || "");
+    const textContent = String(root.textContent ?? "");
+    return textContent.length ? String(root.innerText || textContent) : "";
   }
 }
 
@@ -19915,11 +19938,22 @@ function typeActiveElementInPage(text) {
   }
 
   function readContentEditableValue(active) {
-    const textContent = String(active.textContent ?? "");
-    if (textContent.length === 0) {
-      return "";
+    // CDP insertText splits a paragraph into siblings. innerText includes
+    // paragraph margins as extra line breaks. Count actual boundaries and
+    // treat a lone BR in an empty block as Chrome's caret placeholder.
+    const root = active;
+    const blocks = Array.from(root.childNodes);
+    if (blocks.length && blocks.every(node =>
+      (node.nodeName === "P" || node.nodeName === "DIV") &&
+      node.getClientRects().length && getComputedStyle(node).display === "block"
+    )) {
+      return blocks.map(block =>
+        block.childNodes.length === 1 && block.firstChild.nodeName === "BR"
+          ? "" : block.innerText
+      ).join("\n");
     }
-    return String(active.innerText || textContent || "");
+    const textContent = String(root.textContent ?? "");
+    return textContent.length ? String(root.innerText || textContent) : "";
   }
 
   function dispatchSyntheticInputEventLocal(active, type, inputText, cancelable) {
@@ -20201,11 +20235,22 @@ function setFieldValueInPage(request) {
   }
 
   function readContentEditableValue(el) {
-    const textContent = String(el.textContent ?? "");
-    if (textContent.length === 0) {
-      return "";
+    // CDP insertText splits a paragraph into siblings. innerText includes
+    // paragraph margins as extra line breaks. Count actual boundaries and
+    // treat a lone BR in an empty block as Chrome's caret placeholder.
+    const root = el;
+    const blocks = Array.from(root.childNodes);
+    if (blocks.length && blocks.every(node =>
+      (node.nodeName === "P" || node.nodeName === "DIV") &&
+      node.getClientRects().length && getComputedStyle(node).display === "block"
+    )) {
+      return blocks.map(block =>
+        block.childNodes.length === 1 && block.firstChild.nodeName === "BR"
+          ? "" : block.innerText
+      ).join("\n");
     }
-    return String(el.innerText || textContent || "");
+    const textContent = String(root.textContent ?? "");
+    return textContent.length ? String(root.innerText || textContent) : "";
   }
 
   let element = null;
