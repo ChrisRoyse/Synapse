@@ -38,13 +38,13 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str =
-    "synapse-chrome-bridge-2026-09-16-pre-calyx-preserve-extensions-v1";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-29-tab-lanes-v1";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
-    "4a095150e0cec67ef71fff0d5f28cf17754f9a42d1e1ac34e51ef0df1105b8fb";
+    "d07ee56ee9a3317176bbf447d810b6385d5d737fc038686c81127512118b1884";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
 const REQUIRED_DIRECT_HTTP_CAPABILITIES: &[&str] = &[
     "alarmReconnect",
+    "commandLanes",
     "activateTab",
     "closeTab",
     "coordinateClick",
@@ -101,7 +101,19 @@ const REQUIRED_DIRECT_HTTP_CAPABILITIES: &[&str] = &[
     "typeActiveElement",
     "setFieldValue",
 ];
+/// Default execution budget, measured from the extension's `commandStarted`.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a command may wait for earlier work in the extension before the
+/// extension removes it unexecuted (`CHROME_COMMAND_QUEUE_TIMEOUT`).
+const COMMAND_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Extra wait for the extension's own queue-timeout answer to arrive.
+const COMMAND_QUEUE_ANSWER_MARGIN: Duration = Duration::from_secs(5);
+/// Margin over a caller wait carried in the command params, so the extension's
+/// structured result always wins over the daemon's transport timeout.
+const COMMAND_WAIT_MARGIN: Duration = Duration::from_secs(5);
+/// Capability of an extension that runs tabs concurrently and reports
+/// `commandStarted`. Without it queue time cannot be told from execution time.
+const COMMAND_LANES_CAPABILITY: &str = "commandLanes";
 /// Typed refusal for a bridge host whose serialized extension command queue is
 /// wedged: it keeps sending keepalives but has stopped answering commands.
 /// Kept local because this module owns the only producer; callers read it via
@@ -110,6 +122,10 @@ const CHROME_BRIDGE_EXTENSION_QUEUE_WEDGED: &str = "CHROME_BRIDGE_EXTENSION_QUEU
 /// Typed error the extension's per-command watchdog answers before it reloads
 /// its worker; the command is answered (terminal), never still running.
 const CHROME_COMMAND_DEADLINE_EXCEEDED: &str = "CHROME_COMMAND_DEADLINE_EXCEEDED";
+/// The command waited too long behind earlier work and was never executed.
+const CHROME_COMMAND_QUEUE_TIMEOUT: &str = "CHROME_COMMAND_QUEUE_TIMEOUT";
+/// The extension worker is reloading; a command it interrupted may have run.
+const CHROME_WORKER_RELOAD_PENDING: &str = "CHROME_WORKER_RELOAD_PENDING";
 /// A host is wedged only when at least this many delivered commands have each
 /// outlived their caller budget without an answer.
 const QUEUE_WEDGE_MIN_CALLER_TIMED_OUT: usize = 2;
@@ -147,6 +163,17 @@ const READ_ONLY_COMMAND_KINDS: &[&str] = &[
 /// repair (the extension handles it outside its serialized queue).
 const WEDGED_HOST_ADMITTED_COMMAND_KINDS: &[&str] = &[
     "reloadSelf",
+    "operatorPanicDisable",
+    "operatorPanicCleanup",
+    "operatorPanicCloseTab",
+    "operatorPanicReadback",
+    "operatorPanicEnable",
+];
+/// Kinds with one deadline covering queueing and execution. The extension never
+/// drops these from its queue: a late operator-panic cleanup must still run.
+const SINGLE_DEADLINE_COMMAND_KINDS: &[&str] = &[
+    "reloadSelf",
+    "maintenancePauseReconnect",
     "operatorPanicDisable",
     "operatorPanicCleanup",
     "operatorPanicCloseTab",
@@ -210,6 +237,15 @@ pub struct ChromeDebuggerBridgeError {
     detail: String,
 }
 
+/// Which daemon-side deadline ended a command nobody answered.
+#[derive(Clone, Copy, Debug)]
+enum ExpiredDeadline {
+    NotDelivered,
+    StartNotReported,
+    Execution,
+    Unattributed,
+}
+
 impl ChromeDebuggerBridgeError {
     #[must_use]
     pub(crate) const fn code(&self) -> &'static str {
@@ -232,12 +268,56 @@ impl ChromeDebuggerBridgeError {
         }
     }
 
-    fn timeout(command_kind: &str) -> Self {
+    fn reconnect_timeout(operation: &str, budget: Duration) -> Self {
         Self {
             code: error_codes::A11Y_CDP_EXTENSION_TIMEOUT,
             detail: format!(
-                "Chrome debugger extension command {command_kind:?} timed out after {}s",
-                COMMAND_TIMEOUT.as_secs()
+                "Chrome debugger extension did not reconnect within {}ms for {operation:?}",
+                budget.as_millis()
+            ),
+        }
+    }
+
+    fn timeout(command_kind: &str, deadline: ExpiredDeadline, budget: Duration) -> Self {
+        let budget_ms = budget.as_millis();
+        let read_only = command_kind_is_read_only(command_kind);
+        let (code, cause) = match deadline {
+            ExpiredDeadline::NotDelivered => (
+                CHROME_COMMAND_QUEUE_TIMEOUT,
+                format!(
+                    "was not executed: the daemon could not deliver it to the extension within {budget_ms}ms"
+                ),
+            ),
+            ExpiredDeadline::StartNotReported => (
+                error_codes::A11Y_CDP_EXTENSION_TIMEOUT,
+                format!(
+                    "was delivered, but the extension reported neither its start nor a queue timeout within {budget_ms}ms"
+                ),
+            ),
+            ExpiredDeadline::Execution => (
+                error_codes::A11Y_CDP_EXTENSION_TIMEOUT,
+                format!(
+                    "started, but the daemon's {budget_ms}ms execution deadline fired before the extension answered"
+                ),
+            ),
+            ExpiredDeadline::Unattributed => (
+                error_codes::A11Y_CDP_EXTENSION_TIMEOUT,
+                format!(
+                    "got no answer within the daemon's {budget_ms}ms deadline, which may include time spent queued"
+                ),
+            ),
+        };
+        let outcome = match (deadline, read_only) {
+            (ExpiredDeadline::NotDelivered, _) => "nothing changed; safe to retry",
+            (_, true) => "the command only reads; safe to retry",
+            (_, false) => {
+                "outcome unknown: it may already have taken effect or may still do so, so read the state back before retrying"
+            }
+        };
+        Self {
+            code,
+            detail: format!(
+                "Chrome debugger extension command {command_kind:?} {cause}; {outcome}"
             ),
         }
     }
@@ -301,6 +381,8 @@ impl ChromeDebuggerBridgeError {
             Some(error_codes::BROWSER_EVALUATE_TIMEOUT) => error_codes::BROWSER_EVALUATE_TIMEOUT,
             Some(error_codes::BROWSER_NAVIGATION_FAILED) => error_codes::BROWSER_NAVIGATION_FAILED,
             Some(CHROME_COMMAND_DEADLINE_EXCEEDED) => CHROME_COMMAND_DEADLINE_EXCEEDED,
+            Some(CHROME_COMMAND_QUEUE_TIMEOUT) => CHROME_COMMAND_QUEUE_TIMEOUT,
+            Some(CHROME_WORKER_RELOAD_PENDING) => CHROME_WORKER_RELOAD_PENDING,
             Some(CHROME_BRIDGE_EXTENSION_QUEUE_WEDGED) => CHROME_BRIDGE_EXTENSION_QUEUE_WEDGED,
             _ => error_codes::A11Y_CDP_ATTACH_FAILED,
         };
@@ -4474,12 +4556,16 @@ struct ChromeCommand {
     id: String,
     kind: String,
     params: Value,
-    /// The caller's effective daemon-side response budget for this command.
-    /// The extension runs a per-command watchdog of `deadlineMs` plus grace and
+    /// The caller's effective execution budget for this command, measured by
+    /// both sides from the moment the extension starts it. The extension runs a per-command watchdog of `deadlineMs` plus grace and
     /// answers `CHROME_COMMAND_DEADLINE_EXCEEDED` when it fires; a missing
     /// field means the extension's 30 s default.
     #[serde(rename = "deadlineMs", default)]
     deadline_ms: u64,
+    /// Longest wait behind earlier work before the extension removes the
+    /// command unexecuted.
+    #[serde(rename = "queueTimeoutMs", default)]
+    queue_timeout_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4542,6 +4628,8 @@ struct PendingResponse {
     host_id: String,
     kind: String,
     sender: Option<oneshot::Sender<ChromeResponse>>,
+    /// Fired once by the extension's `commandStarted`.
+    started_sender: Option<oneshot::Sender<()>>,
     mutation_capable: bool,
     delivered: bool,
     caller_timed_out: bool,
@@ -4825,6 +4913,10 @@ struct BridgeInner {
     queue_wedges: HashMap<String, HostQueueWedge>,
     queue_wedge_events_total: u64,
     transport_lost_resolved_total: u64,
+    /// Latest delivery time among answered commands, per host. Tabs run
+    /// concurrently, so an answer to a command delivered after the oldest
+    /// unanswered one proves the extension is busy on one tab, not wedged.
+    host_last_answered_delivery_ms: HashMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4877,6 +4969,17 @@ struct BridgeQueueHealth {
     transport_lost_resolved_total: u64,
 }
 
+/// Execution budget for a command: the default, extended to outlive the wait the
+/// caller asked the extension to perform (a 30 s wait used to tie with the 30 s
+/// default and lose its structured result to the transport timeout).
+fn params_command_timeout(params: &Value) -> Duration {
+    ["timeoutMs", "waitTimeoutMs"]
+        .iter()
+        .filter_map(|field| params.get(*field).and_then(Value::as_u64))
+        .map(|wait_ms| Duration::from_millis(wait_ms).saturating_add(COMMAND_WAIT_MARGIN))
+        .fold(COMMAND_TIMEOUT, Duration::max)
+}
+
 fn command_kind_is_read_only(kind: &str) -> bool {
     READ_ONLY_COMMAND_KINDS.contains(&kind)
 }
@@ -4907,8 +5010,9 @@ fn fail_pending_response(pending: PendingResponse, id: &str, code: &str, detail:
 /// delivered FIFO (oldest delivered, unanswered command) and at least one more
 /// delivered command have each outlived their caller budget, the head has been
 /// outstanding longer than 2x`COMMAND_TIMEOUT`, and the host still proves
-/// liveness. A head still inside its caller budget means the queue is busy,
-/// not wedged. Returns true only when the wedge is newly marked; queued (not
+/// liveness. A head still inside its caller budget, or an answer to anything
+/// delivered after the head, means one tab is busy, not that the host is
+/// wedged (the extension's own watchdog covers a stuck tab). Returns true only when the wedge is newly marked; queued (not
 /// yet delivered) non-admitted commands for the host are failed immediately.
 fn detect_host_queue_wedge(inner: &mut BridgeInner, host_id: &str, now: u64) -> bool {
     if inner.queue_wedges.contains_key(host_id) {
@@ -4943,6 +5047,13 @@ fn detect_host_queue_wedge(inner: &mut BridgeInner, host_id: &str, now: u64) -> 
     else {
         return false;
     };
+    if inner
+        .host_last_answered_delivery_ms
+        .get(host_id)
+        .is_some_and(|answered| *answered > head_delivered_ms)
+    {
+        return false;
+    }
     let head_outstanding_ms = now.saturating_sub(head_delivered_ms);
     let timed_out = delivered
         .iter()
@@ -5101,6 +5212,9 @@ fn reconcile_worker_boot_on_hello(inner: &mut BridgeInner, host_id: &str, worker
         .collect::<BTreeSet<_>>();
     inner
         .host_worker_boot_ids
+        .retain(|id, _| referenced.contains(id));
+    inner
+        .host_last_answered_delivery_ms
         .retain(|id, _| referenced.contains(id));
     inner.queue_wedges.retain(|id, _| referenced.contains(id));
 }
@@ -5819,7 +5933,23 @@ impl ChromeDebuggerBridge {
                         "Chrome bridge host answered a command; extension_command_queue_wedged cleared"
                     );
                 }
-                inner.pending_clocks.remove(&id);
+                let answered_delivery_ms = inner
+                    .pending_clocks
+                    .remove(&id)
+                    .and_then(|clock| clock.delivered_unix_ms);
+                // Panic/reload commands bypass the queue and prove nothing.
+                if let Some(delivered_ms) = answered_delivery_ms
+                    && inner
+                        .pending
+                        .get(&id)
+                        .is_some_and(|pending| !wedged_host_admits_command_kind(&pending.kind))
+                {
+                    let latest = inner
+                        .host_last_answered_delivery_ms
+                        .entry(request.host_id.clone())
+                        .or_default();
+                    *latest = delivered_ms.max(*latest);
+                }
                 if response
                     .error
                     .as_ref()
@@ -5868,6 +5998,41 @@ impl ChromeDebuggerBridge {
                 );
                 if let Some(sender) = pending.sender {
                     let _ = sender.send(response);
+                }
+            }
+            "commandStarted" => {
+                let id = request
+                    .message
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(pending) = inner
+                    .pending
+                    .get_mut(id)
+                    .filter(|pending| pending.host_id == request.host_id)
+                {
+                    if let Some(started) = pending.started_sender.take() {
+                        let _ = started.send(());
+                    }
+                    let queued_ms = request
+                        .message
+                        .get("queued_ms")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default();
+                    let lane = request
+                        .message
+                        .get("lane")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    tracing::info!(
+                        code = "CHROME_DEBUGGER_COMMAND_STARTED",
+                        host_id = %request.host_id,
+                        command_id = %id,
+                        command_kind = %pending.kind,
+                        queued_ms,
+                        lane = %lane,
+                        "extension started a Chrome debugger command"
+                    );
                 }
             }
             "event" => {
@@ -6026,7 +6191,10 @@ impl ChromeDebuggerBridge {
         let started = Instant::now();
         loop {
             if started.elapsed() >= wait_timeout {
-                return Err(ChromeDebuggerBridgeError::timeout("reloadSelf"));
+                return Err(ChromeDebuggerBridgeError::reconnect_timeout(
+                    "reloadSelf",
+                    wait_timeout,
+                ));
             }
             if let Ok(after) = self.active_host_snapshot()
                 && after.host_id != before.host_id
@@ -6143,8 +6311,9 @@ impl ChromeDebuggerBridge {
                 return Ok(snapshot);
             }
             if started.elapsed() >= wait_timeout {
-                return Err(ChromeDebuggerBridgeError::timeout(
+                return Err(ChromeDebuggerBridgeError::reconnect_timeout(
                     "waitActiveChromeBridgeHost",
+                    wait_timeout,
                 ));
             }
             sleep(RELOAD_RECONNECT_POLL_INTERVAL).await;
@@ -6236,11 +6405,14 @@ impl ChromeDebuggerBridge {
         kind: &str,
         params: Value,
     ) -> Result<Value, ChromeDebuggerBridgeError> {
-        self.send_command_with_timeout(kind, params, COMMAND_TIMEOUT)
+        let command_timeout = params_command_timeout(&params);
+        self.send_command_with_timeout(kind, params, command_timeout)
             .await
     }
 
-    /// Like `send_command` but with an explicit daemon-side response budget.
+    /// Like `send_command` but with an explicit execution budget. The budget
+    /// starts when the extension reports the command started; time queued behind
+    /// earlier work on the same tab has its own budget and its own error.
     /// Long-running in-extension operations (e.g. `downloads` operation=wait with
     /// a caller `waitTimeoutMs` greater than the default 30s) must give the daemon
     /// a budget that outlives the in-page wait, otherwise the daemon kills the
@@ -6257,12 +6429,15 @@ impl ChromeDebuggerBridge {
             std::process::id(),
             self.command_seq.fetch_add(1, Ordering::Relaxed)
         );
-        let (sender, receiver) = oneshot::channel();
+        let (sender, mut receiver) = oneshot::channel();
+        let (started_sender, mut started_receiver) = oneshot::channel();
+        let reports_start;
         let command = ChromeCommand {
             id: id.clone(),
             kind: kind.to_owned(),
             params,
             deadline_ms: duration_millis_u64(command_timeout),
+            queue_timeout_ms: duration_millis_u64(COMMAND_QUEUE_TIMEOUT),
         };
         let mutation_capable = !command_kind_is_read_only(kind);
         {
@@ -6294,6 +6469,10 @@ impl ChromeDebuggerBridge {
                 );
                 return Err(error);
             }
+            reports_start = host
+                .extension_capabilities
+                .contains(COMMAND_LANES_CAPABILITY)
+                && !SINGLE_DEADLINE_COMMAND_KINDS.contains(&kind);
             let transport_label = host
                 .transport
                 .as_deref()
@@ -6324,6 +6503,7 @@ impl ChromeDebuggerBridge {
                     host_id: host_id.clone(),
                     kind: kind.to_owned(),
                     sender: Some(sender),
+                    started_sender: Some(started_sender),
                     mutation_capable,
                     delivered: false,
                     caller_timed_out: false,
@@ -6361,7 +6541,29 @@ impl ChromeDebuggerBridge {
         // Also wakes a transport loop that must close a newly wedged host.
         self.notify.notify_waiters();
 
-        let response = match timeout(command_timeout, receiver).await {
+        let mut early_response = None;
+        if reports_start {
+            let start_budget = COMMAND_QUEUE_TIMEOUT + COMMAND_QUEUE_ANSWER_MARGIN;
+            tokio::select! {
+                biased;
+                response = &mut receiver => early_response = Some(response),
+                Ok(()) = &mut started_receiver => {}
+                () = tokio::time::sleep(start_budget) => {
+                    let delivered = self.abandon_pending_caller(&id, "start_timeout");
+                    let deadline = if delivered {
+                        ExpiredDeadline::StartNotReported
+                    } else {
+                        ExpiredDeadline::NotDelivered
+                    };
+                    return Err(ChromeDebuggerBridgeError::timeout(kind, deadline, start_budget));
+                }
+            }
+        }
+        let outcome = match early_response {
+            Some(response) => Ok(response),
+            None => timeout(command_timeout, receiver).await,
+        };
+        let response = match outcome {
             Ok(Ok(response)) => response,
             Ok(Err(_closed)) => {
                 self.abandon_pending_caller(&id, "response_channel_closed");
@@ -6370,8 +6572,17 @@ impl ChromeDebuggerBridge {
                 )));
             }
             Err(_elapsed) => {
-                self.abandon_pending_caller(&id, "caller_timeout");
-                return Err(ChromeDebuggerBridgeError::timeout(kind));
+                let delivered = self.abandon_pending_caller(&id, "caller_timeout");
+                let deadline = match (delivered, reports_start) {
+                    (false, _) => ExpiredDeadline::NotDelivered,
+                    (true, true) => ExpiredDeadline::Execution,
+                    (true, false) => ExpiredDeadline::Unattributed,
+                };
+                return Err(ChromeDebuggerBridgeError::timeout(
+                    kind,
+                    deadline,
+                    command_timeout,
+                ));
             }
         };
         if response.ok {
@@ -6390,10 +6601,11 @@ impl ChromeDebuggerBridge {
         ))
     }
 
-    fn abandon_pending_caller(&self, id: &str, reason: &'static str) {
+    /// Returns whether the command had been delivered (so it may have run).
+    fn abandon_pending_caller(&self, id: &str, reason: &'static str) -> bool {
         let Ok(mut inner) = self.inner.lock() else {
             synapse_action::record_operator_panic_safety_incident();
-            return;
+            return true;
         };
         let delivered = inner
             .pending
@@ -6433,7 +6645,7 @@ impl ChromeDebuggerBridge {
                 drop(inner);
                 self.notify.notify_waiters();
             }
-            return;
+            return true;
         }
         inner.commands.retain(|queued| queued.command.id != id);
         inner.pending_clocks.remove(id);
@@ -6446,6 +6658,7 @@ impl ChromeDebuggerBridge {
                 "Chrome debugger command ownership ended before delivery"
             );
         }
+        false
     }
 
     fn direct_http_bridge_token_matches(&self, token: &str) -> bool {

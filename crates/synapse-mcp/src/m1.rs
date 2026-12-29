@@ -1245,6 +1245,11 @@ pub struct BrowserTabsParams {
     /// URL for `new`. Empty string opens about:blank.
     #[serde(default)]
     pub url: Option<String>,
+    /// Return every tab row after `select`, `activate`, `new`, or `close`.
+    /// Defaults to false: `tabs` then holds only the affected tab (none after
+    /// `close`) and `tabs_omitted` counts the rest. `list` always returns all.
+    #[serde(default)]
+    pub include_all_tabs: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -1362,6 +1367,45 @@ pub struct BrowserTabsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mutation: Option<BrowserTabsMutation>,
     pub tabs: Vec<BrowserTabEntry>,
+    /// Rows left out of `tabs`; `target_count` still counts every tab. Pass
+    /// `include_all_tabs=true` or use `operation=list` to get them.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub tabs_omitted: usize,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes the field by reference"
+)]
+const fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
+impl BrowserTabsResponse {
+    /// Keeps only the row a mutation affected. A read-only list has no mutation
+    /// and is left complete.
+    pub fn keep_affected_tab(&mut self) {
+        let Some(mutation) = self.mutation.as_ref() else {
+            return;
+        };
+        let affected = match mutation.operation {
+            BrowserTabsOperation::List => return,
+            BrowserTabsOperation::Select => mutation
+                .selected_tab
+                .as_ref()
+                .map(|tab| tab.cdp_target_id.clone()),
+            BrowserTabsOperation::Activate => mutation.activated_cdp_target_id.clone(),
+            BrowserTabsOperation::New => mutation.opened_cdp_target_id.clone(),
+            BrowserTabsOperation::Close => mutation.closed_cdp_target_id.clone(),
+        };
+        let listed = self.tabs.len();
+        self.tabs.retain(|tab| {
+            affected
+                .as_deref()
+                .is_some_and(|id| tab.cdp_target_id.eq_ignore_ascii_case(id))
+        });
+        self.tabs_omitted = listed - self.tabs.len();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]

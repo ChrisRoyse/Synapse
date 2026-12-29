@@ -66,7 +66,7 @@ Source-of-truth observation, OCR, screenshots, window enumeration, and the CDP/C
 | `cdp_close_tab` | Close a Synapse-created CDP tab | `cdp_target_id` (req) | closes tab |
 | `cdp_target_info` | Read CDP target metadata | `window_hwnd?`, `cdp_target_id?` | read-only |
 | `cdp_bridge_reload` | Reload the normal-Chrome bridge extension | `wait_timeout_ms?` (default 10000, cap 30000) | reloads extension worker |
-| `browser_tabs` | List/select/new/close tabs | `operation` (default List), `window_hwnd?`, `cdp_target_id?`, `url?` | may open/close tab |
+| `browser_tabs` | List/select/new/close tabs | `operation` (default List), `window_hwnd?`, `cdp_target_id?`, `url?`, `include_all_tabs?` (default false: select/activate/new/close return only the affected row) | may open/close tab |
 | `browser_adopt_active_tab` | Adopt foreground Chromium tab as session target | `window_hwnd?` | session target binding |
 | `cdp_navigate_tab` | Navigate/reload/back/forward owned tab | `action` (req), `url?`, `window_hwnd?`, `cdp_target_id?`, `wait_timeout_ms?`, `ignore_cache?` | navigates tab |
 | `cdp_activate_tab` | Activate (foreground) a tab | `window_hwnd?`, `cdp_target_id?`, `wait_timeout_ms?` | activates tab |

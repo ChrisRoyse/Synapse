@@ -18,6 +18,32 @@ file inputs is ambiguous even when only one is visible. A disabled fieldset
 disables its controls according to the browser's `:disabled` rules.
 Use chooser interception for a page that creates its input on demand.
 
+## Command lanes and deadlines (bridge 0.1.3)
+
+Commands for one tab run in the order they arrive. Commands for different tabs
+run at the same time, so a long `evaluate` on one tab no longer holds up the
+others. `activateTab`, `closeTab`, `pageScreenshot` and `cdpInput` also take
+turns with each other, because they share the tab strip; cookie and storage
+state commands take turns because they share the cookie store. Operator-panic
+and maintenance commands, and any command that names no tab, wait for everything
+before them and hold back everything after them.
+
+A command has two separate deadlines:
+
+- Queue: 30 s waiting behind earlier work. The extension then removes the
+  command and answers `CHROME_COMMAND_QUEUE_TIMEOUT`. It never ran, so a retry
+  is safe. Operator-panic and maintenance commands are never removed.
+- Execution: starts when the extension reports `commandStarted`. It is 30 s, or
+  the caller's own wait plus 5 s if that is longer. If it fires for a command
+  that can change something, the error says the outcome is unknown; read the
+  state back before retrying.
+
+`BROWSER_EVALUATE_TIMEOUT` is only reported when the caller's `timeout_ms`
+itself elapsed.
+
+If one command outlives its deadline by 30 s the worker reloads, as before. It
+first gives commands on other tabs 5 s to finish and answers any it interrupts.
+
 This unpacked MV3 extension lets the Synapse daemon inspect and control the
 user's normal Chrome profile through a direct localhost WebSocket from the
 extension service worker to the Synapse daemon. The normal end-user bridge is

@@ -1,6 +1,6 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-09-16-pre-calyx-preserve-extensions-v1";
-const BRIDGE_DECLARED_BUILD_SHA256 = "4a095150e0cec67ef71fff0d5f28cf17754f9a42d1e1ac34e51ef0df1105b8fb";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-29-tab-lanes-v1";
+const BRIDGE_DECLARED_BUILD_SHA256 = "d07ee56ee9a3317176bbf447d810b6385d5d737fc038686c81127512118b1884";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
 // default preserves the historical fixed 5000 ms wall; agents may raise it up to
@@ -14,6 +14,7 @@ let captureVisibleTabQueue = Promise.resolve();
 let lastCaptureVisibleTabAtMs = 0;
 const COMMAND_CAPABILITIES = Object.freeze([
   "alarmReconnect",
+  "commandLanes",
   "externalPopupRiskSuppression",
   "listTabs",
   "openTab",
@@ -139,7 +140,8 @@ const CLOCK_INSTALLED_TABS = new Set();
 const DIALOG_AUTO_HANDLE_IN_FLIGHT = new Set();
 let DURABLE_MUTATION_OWNERS_ENABLED = true;
 let DURABLE_MUTATION_DISABLE_SEQUENCE = 0;
-let COMMAND_EXECUTION_TAIL = Promise.resolve();
+// Ordered admission list for every serialized unit of work (see scheduleLaneWork).
+const COMMAND_LANES = [];
 let COMMAND_ACTIVITY_SEQUENCE = 0;
 let BACKGROUND_MUTATION_SEQUENCE = 0;
 let COMMAND_LAST_COMPLETED_SEQUENCE = 0;
@@ -148,7 +150,6 @@ let MUTATION_HANDLER_IN_FLIGHT_COUNT = 0;
 let MUTATION_HANDLER_STARTED_COUNT = 0;
 let MUTATION_HANDLER_COMPLETED_COUNT = 0;
 let DEBUGGER_COMMAND_TIMEOUT_SEQUENCE = 0;
-let ACTIVE_COMMAND_MUTATION_CONTEXT = null;
 let IMMEDIATE_OPERATOR_PANIC_DISABLE_REQUEST_COUNT = 0;
 let OPERATOR_PANIC_DISABLE_ADMISSION_TAIL = Promise.resolve();
 let DURABLE_OWNER_PERSIST_TAIL = Promise.resolve();
@@ -181,6 +182,10 @@ const COMMAND_WATCHDOG_DEFAULT_DEADLINE_MS = 30000;
 const COMMAND_WATCHDOG_GRACE_MS = 30000;
 const COMMAND_WATCHDOG_MAX_DEADLINE_MS = 30 * 60 * 1000;
 const ERROR_COMMAND_DEADLINE_EXCEEDED = "CHROME_COMMAND_DEADLINE_EXCEEDED";
+const ERROR_COMMAND_QUEUE_TIMEOUT = "CHROME_COMMAND_QUEUE_TIMEOUT";
+const COMMAND_QUEUE_DEFAULT_TIMEOUT_MS = 30000;
+// How long a watchdog reload waits for commands on other tabs to finish.
+const WORKER_RELOAD_LANE_DRAIN_MS = 5000;
 const ERROR_TARGET_QUARANTINED = "CHROME_TARGET_QUARANTINED";
 const ERROR_WORKER_RELOAD_PENDING = "CHROME_WORKER_RELOAD_PENDING";
 const GATE_CLOSED_REASON_OPERATOR_PANIC = "operator_panic";
@@ -881,14 +886,173 @@ function enqueueCommand(command) {
       () => handleCommand(command)
     );
   }
-  const queued = COMMAND_EXECUTION_TAIL.then(
-    () => handleTrackedCommand(command),
-    () => handleTrackedCommand(command)
+  const kind = String(command?.kind || "");
+  const lane = { ...commandLane(command), id: String(command?.id || ""), kind };
+  // Operator-panic and maintenance commands always run, however late.
+  if (!LANE_EXCLUSIVE_COMMANDS.has(kind)) {
+    lane.queueTimeoutMs = normalizeCommandQueueTimeoutMs(command?.queueTimeoutMs);
+    lane.onQueueTimeout = (entry, blocker) => postCommandQueueTimeout(command, entry, blocker);
+  }
+  return scheduleLaneWork(
+    lane,
+    (entry) => handleTrackedCommand(command, entry)
   );
-  // Keep the queue usable after a command-level failure. handleCommand normally
-  // converts failures into responses, but this also covers postResponse errors.
-  COMMAND_EXECUTION_TAIL = queued.catch(() => undefined);
-  return queued;
+}
+
+// Lanes. Work on one tab runs in arrival order; work on different tabs runs
+// concurrently. A command whose tab cannot be read from its params, and every
+// operator-panic/maintenance command, is an exclusive barrier: it waits for all
+// earlier work and holds back all later work, exactly like the former global
+// queue. Named resources cover browser-wide state shared by otherwise
+// independent tabs; they exclude only RUNNING work, so a command still waiting
+// for its own busy tab never holds a resource against other tabs.
+const LANE_TAB_STRIP = "tab_strip";
+const LANE_TAB_CREATE = "tab_create";
+const LANE_COOKIE_STORE = "cookie_store";
+const LANE_OWNER_RECONCILE = "owner_reconcile";
+const LANE_EXCLUSIVE_COMMANDS = new Set([
+  "operatorPanicDisable",
+  "operatorPanicCleanup",
+  "operatorPanicCloseTab",
+  "operatorPanicReadback",
+  "operatorPanicEnable",
+  "maintenancePauseReconnect"
+]);
+const LANE_COMMAND_RESOURCES = Object.freeze({
+  activateTab: [LANE_TAB_STRIP],
+  closeTab: [LANE_TAB_STRIP],
+  pageScreenshot: [LANE_TAB_STRIP],
+  cdpInput: [LANE_TAB_STRIP],
+  cookies: [LANE_COOKIE_STORE],
+  storageState: [LANE_COOKIE_STORE]
+});
+
+function commandLane(command) {
+  const kind = String(command?.kind || "");
+  if (LANE_EXCLUSIVE_COMMANDS.has(kind)) return { exclusive: true };
+  // Browser-level reads: no page, no owner rows, no physical mutation boundary.
+  if (kind === "listTabs" || kind === "downloads") return {};
+  if (kind === "openTab") return { resources: [LANE_TAB_CREATE] };
+  const tabId = tabIdFromTargetId(String(command?.params?.targetIdHint || "").trim());
+  if (!Number.isInteger(tabId)) return { exclusive: true };
+  return { tabId, resources: LANE_COMMAND_RESOURCES[kind] || [] };
+}
+
+function laneEntry({ id = "", kind = "", tabId = null, resources = [], exclusive = false }) {
+  return { id, kind, tabId, resources, exclusive, running: false, context: null, queuedAtMs: Date.now() };
+}
+
+function laneOrderConflict(left, right) {
+  return left.exclusive || right.exclusive || (left.tabId !== null && left.tabId === right.tabId);
+}
+
+function laneBlocker(entry) {
+  let earlier = true;
+  for (const other of COMMAND_LANES) {
+    if (other === entry) {
+      earlier = false;
+      continue;
+    }
+    if ((earlier || other.running) && laneOrderConflict(entry, other)) return other;
+    if (other.running && entry.resources.some((name) => other.resources.includes(name))) return other;
+  }
+  return null;
+}
+
+function pumpCommandLanes() {
+  for (const entry of Array.from(COMMAND_LANES)) {
+    if (!entry.running && !laneBlocker(entry)) {
+      entry.running = true;
+      clearTimeout(entry.queueTimer);
+      entry.start();
+    }
+  }
+}
+
+function releaseLaneEntry(entry) {
+  entry.context = null;
+  const index = COMMAND_LANES.indexOf(entry);
+  if (index >= 0) COMMAND_LANES.splice(index, 1);
+  pumpCommandLanes();
+}
+
+function scheduleLaneWork(lane, run) {
+  const entry = laneEntry(lane);
+  const done = new Promise((resolve, reject) => {
+    // Never run inline: module evaluation schedules work before it has finished.
+    entry.start = () => {
+      Promise.resolve()
+        .then(() => run(entry))
+        .finally(() => releaseLaneEntry(entry))
+        .then(resolve, reject);
+    };
+    if (lane.onQueueTimeout) {
+      entry.queueTimer = setTimeout(() => {
+        if (entry.running) return;
+        const blocker = laneBlocker(entry);
+        releaseLaneEntry(entry);
+        Promise.resolve(lane.onQueueTimeout(entry, blocker)).then(resolve, reject);
+      }, lane.queueTimeoutMs);
+    }
+  });
+  COMMAND_LANES.push(entry);
+  pumpCommandLanes();
+  return done;
+}
+
+// Runs maintenance on one tab only if no command is running or waiting there.
+// Never waits, so the caller may already hold another lane.
+async function runOnIdleTabLane(tabId, kind, run) {
+  const entry = laneEntry({ kind, tabId });
+  if (COMMAND_LANES.some((other) => laneOrderConflict(entry, other))) return false;
+  entry.running = true;
+  COMMAND_LANES.push(entry);
+  try {
+    await run();
+  } finally {
+    releaseLaneEntry(entry);
+  }
+  return true;
+}
+
+function describeLane(entry) {
+  if (entry.exclusive) return "browser(exclusive)";
+  if (entry.tabId !== null) return `tab:${entry.tabId}`;
+  return entry.resources.length ? entry.resources.join("+") : "unordered";
+}
+
+// Commands run concurrently, so the admission context is looked up per boundary
+// instead of being ambient. An exclusive command covers every tab. Boundaries
+// without a tab (tab creation, cookie store) name the owning command kind,
+// which its lane resource keeps unique. No match fails closed at the caller.
+function activeMutationContext(tabId, commandKind = null) {
+  const running = COMMAND_LANES.filter((entry) => entry.running && entry.context);
+  const owner = running.find((entry) => entry.exclusive) ||
+    (Number.isSafeInteger(tabId)
+      ? running.find((entry) => entry.tabId === tabId)
+      : running.find((entry) => commandKind !== null && entry.context.kind === commandKind));
+  return owner?.context || null;
+}
+
+function normalizeCommandQueueTimeoutMs(value) {
+  const timeoutMs = Number(value);
+  return Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Math.min(Math.floor(timeoutMs), COMMAND_WATCHDOG_MAX_DEADLINE_MS)
+    : COMMAND_QUEUE_DEFAULT_TIMEOUT_MS;
+}
+
+function postCommandQueueTimeout(command, entry, blocker) {
+  const waitedMs = Date.now() - entry.queuedAtMs;
+  const behind = blocker
+    ? `${blocker.running ? "running" : "queued"} ${blocker.kind} ${blocker.id} on ${describeLane(blocker)}`
+    : "earlier work";
+  return postResponse(entry.id, false, null, {
+    code: ERROR_COMMAND_QUEUE_TIMEOUT,
+    detail: `${entry.kind} was not executed: it waited ${waitedMs}ms in the extension queue on ` +
+      `${describeLane(entry)} behind ${behind} and was removed when its ` +
+      `${normalizeCommandQueueTimeoutMs(command?.queueTimeoutMs)}ms queue budget elapsed. ` +
+      "Nothing changed; retry once the earlier command finishes"
+  });
 }
 
 function enqueueImmediateOperatorPanicDisable(command) {
@@ -933,6 +1097,7 @@ function emptyDurableOwnerLedger() {
     enabled: true,
     disableSequence: 0,
     inFlightMutation: null,
+    inFlightMutations: [],
     openedTabs: [],
     initScripts: [],
     bindings: [],
@@ -1031,6 +1196,15 @@ function normalizeDurableOwnerLedger(value) {
       throw new Error("durable owner ledger in-flight mutation fields are malformed");
     }
     ledger.inFlightMutation = { id, kind, activitySequence, workerBootId };
+    // Evidence only: concurrent markers of the same (dead) worker boot.
+    ledger.inFlightMutations = Array.isArray(source.inFlightMutations) && source.inFlightMutations.length
+      ? source.inFlightMutations.map((marker) => ({
+        id: String(marker?.id || ""),
+        kind: String(marker?.kind || ""),
+        activitySequence: Number(marker?.activitySequence) || 0,
+        workerBootId: String(marker?.workerBootId || "")
+      }))
+      : [ledger.inFlightMutation];
   }
   const initKeys = new Set();
   for (const entry of source.initScripts) {
@@ -1285,9 +1459,11 @@ async function restoreDurableOwnerLedger() {
       // target owners were persisted separately and are reconciled per target.
       await appendOwnerEvidence("dead_worker_in_flight_resolved", {
         in_flight: ledger.inFlightMutation,
+        in_flight_all: ledger.inFlightMutations,
         current_worker_boot_id: DURABLE_OWNER_WORKER_BOOT_ID
       });
       ledger.inFlightMutation = null;
+      ledger.inFlightMutations = [];
     }
     UNRESOLVED_WORKER_RESTART_MUTATION_COUNT = 0;
     DURABLE_OWNER_STATE_LOAD_ERROR = null;
@@ -1446,8 +1622,10 @@ function appendOwnerEvidence(kind, detail) {
 }
 
 // #2271: every durable owner row has a proven resolution path, executed
-// automatically (worker boot, a 30 s alarm, tab removal, debugger detach) on the
-// serialized command tail so it never interleaves with a command.
+// automatically (worker boot, a 30 s alarm, tab removal, debugger detach). Rows of
+// a tab are only touched while that tab's lane is idle, so it never interleaves
+// with a command there; a busy tab is retried on the next pass. Passes that decide
+// browser identity or reopen the gate are exclusive.
 //   * target absent (two readbacks)            -> every row of that tab resolved
 //   * prior-instance row whose fingerprint no longer matches the live target
 //                                               -> that row's target is gone, resolved
@@ -1462,11 +1640,15 @@ function appendOwnerEvidence(kind, detail) {
 // During an explicit operator panic only non-mutating resolutions run.
 function enqueueOwnerReconcile(trigger) {
   if (OWNER_RECONCILE_PENDING) return OWNER_RECONCILE_PENDING;
-  const run = async () => {
+  const run = async (entry) => {
     OWNER_RECONCILE_PENDING = null;
     await DURABLE_OWNER_STATE_READY;
+    if (!entry.exclusive && ownerReconcileNeedsExclusive(trigger)) {
+      enqueueOwnerReconcile(trigger);
+      return OWNER_RECONCILE_LAST;
+    }
     try {
-      return await reconcileDurableOwners(trigger);
+      return await reconcileDurableOwners(trigger, { exclusive: entry.exclusive });
     } catch (error) {
       OWNER_RECONCILE_LAST = {
         trigger,
@@ -1477,10 +1659,18 @@ function enqueueOwnerReconcile(trigger) {
       return OWNER_RECONCILE_LAST;
     }
   };
-  const queued = COMMAND_EXECUTION_TAIL.then(run, run);
-  COMMAND_EXECUTION_TAIL = queued.catch(() => undefined);
-  OWNER_RECONCILE_PENDING = queued;
-  return queued;
+  OWNER_RECONCILE_PENDING = scheduleLaneWork({
+    kind: "ownerReconcile",
+    resources: [LANE_OWNER_RECONCILE],
+    exclusive: ownerReconcileNeedsExclusive(trigger)
+  }, run);
+  return OWNER_RECONCILE_PENDING;
+}
+
+function ownerReconcileNeedsExclusive(trigger) {
+  return trigger === "worker_boot" || !DURABLE_OWNER_STATE_LOADED ||
+    !DURABLE_MUTATION_OWNERS_ENABLED || Boolean(BROWSER_CONTINUITY_EVIDENCE?.pending) ||
+    !DURABLE_OWNER_BROWSER_SESSION_CONTINUITY_MATCHED;
 }
 
 function ownerRowTabIds(ledger) {
@@ -1678,14 +1868,14 @@ async function reconcileDurableOwners(trigger, options = {}) {
   }
   const continuity = DURABLE_OWNER_BROWSER_SESSION_CONTINUITY_MATCHED;
 
-  for (const tabId of ownerRowTabIds(DURABLE_OWNER_LEDGER)) {
+  const reconcileTab = async (tabId) => {
     try {
     if (!isPresent(tabId)) {
       if (await confirmTabAbsentTwice(tabId)) {
         resolved.push({ kind: "target_absent", tab_id: tabId, rows: ownerRowsForTab(DURABLE_OWNER_LEDGER, tabId).length });
         pruneDurableOwnerLedgerForClosedTab(tabId);
       }
-      continue;
+      return;
     }
     const liveTarget = live.get(tabId) || null;
     if (!continuity) {
@@ -1706,7 +1896,7 @@ async function reconcileDurableOwners(trigger, options = {}) {
       const ambiguous = residue;
       if (!ambiguous.length) {
         pruneDurableOwnerLedgerForClosedTab(tabId);
-        continue;
+        return;
       }
       const entry = {
         tabId,
@@ -1723,11 +1913,18 @@ async function reconcileDurableOwners(trigger, options = {}) {
       // counting as live owners of the current browser instance.
       pruneOwnerRowsKeepingQuarantine(tabId);
       quarantinedNow.push({ tab_id: tabId, rows: ambiguous.length });
-      continue;
+      return;
     }
     await resolveTimeoutRowsForTab(tabId, liveTarget, allowMutation, resolved, pending);
     } catch (error) {
       pending.push({ tab_id: tabId, reason: `reconcile_tab_failed:${errorMessage(error)}` });
+    }
+  };
+  for (const tabId of ownerRowTabIds(DURABLE_OWNER_LEDGER)) {
+    if (options.exclusive) {
+      await reconcileTab(tabId);
+    } else if (!await runOnIdleTabLane(tabId, "ownerReconcile", () => reconcileTab(tabId))) {
+      pending.push({ tab_id: tabId, reason: "tab_lane_busy" });
     }
   }
 
@@ -1924,12 +2121,38 @@ async function commandWatchdogFired(command, deadlineMs, startedAtUnixMs) {
     await postResponse(id, false, null, {
       code: ERROR_COMMAND_DEADLINE_EXCEEDED,
       detail: `${kind} exceeded its ${deadlineMs}ms deadline plus ${COMMAND_WATCHDOG_GRACE_MS}ms grace ` +
-        `(elapsed ${elapsedMs}ms); the extension worker is reloading to cancel it`
+        `(elapsed ${elapsedMs}ms); the extension worker is reloading to cancel it. ` +
+        "Outcome unknown: it may already have taken effect, so read the state back before retrying"
     });
   } catch (error) {
     console.warn(`Synapse watchdog response failed: ${errorMessage(error)}`);
   }
+  await drainLanesBeforeReload(id);
   scheduleRuntimeReload(250);
+}
+
+// The reload also ends commands on healthy tabs. New ones are already refused
+// (WORKER_RELOAD_PENDING); let running ones finish briefly, then answer the rest.
+async function drainLanesBeforeReload(firedCommandId) {
+  const running = () => COMMAND_LANES.filter((entry) =>
+    entry.running && entry.context && entry.id && entry.id !== firedCommandId);
+  const deadline = Date.now() + WORKER_RELOAD_LANE_DRAIN_MS;
+  while (running().length && Date.now() < deadline) {
+    await sleep(50);
+  }
+  for (const entry of running()) {
+    entry.context = null;
+    try {
+      await postResponse(entry.id, false, null, {
+        code: ERROR_WORKER_RELOAD_PENDING,
+        detail: `${entry.kind} on ${describeLane(entry)} was interrupted by an extension worker reload ` +
+          `(${JSON.stringify(WORKER_RELOAD_PENDING)}). Outcome unknown: it may already have taken ` +
+          "effect, so read the state back before retrying"
+      });
+    } catch (error) {
+      console.warn(`Synapse interrupted-command response failed: ${errorMessage(error)}`);
+    }
+  }
 }
 
 function mergeLiveOwnersIntoDurableLedger() {
@@ -2030,17 +2253,25 @@ async function persistDurableOwnerLedger({ mergeLiveOwners = false } = {}) {
 }
 
 async function beginPersistedMutationCommand(command, activitySequence) {
-  DURABLE_OWNER_LEDGER.inFlightMutation = {
+  setLedgerInFlightMutations([...DURABLE_OWNER_LEDGER.inFlightMutations, {
     id: String(command?.id || ""),
     kind: String(command?.kind || ""),
     activitySequence,
     workerBootId: DURABLE_OWNER_WORKER_BOOT_ID
-  };
+  }]);
   await persistDurableOwnerLedger({ mergeLiveOwners: true });
 }
 
-async function finishPersistedMutationCommand() {
-  DURABLE_OWNER_LEDGER.inFlightMutation = null;
+// inFlightMutation (oldest marker) keeps the version 2 ledger readable by older
+// workers and is null exactly when no mutation is in flight.
+function setLedgerInFlightMutations(markers) {
+  DURABLE_OWNER_LEDGER.inFlightMutations = markers;
+  DURABLE_OWNER_LEDGER.inFlightMutation = markers[0] || null;
+}
+
+async function finishPersistedMutationCommand(activitySequence) {
+  setLedgerInFlightMutations(DURABLE_OWNER_LEDGER.inFlightMutations
+    .filter((marker) => marker.activitySequence !== activitySequence));
   await persistDurableOwnerLedger({ mergeLiveOwners: true });
 }
 
@@ -2117,7 +2348,7 @@ function pruneDurableOwnerLedgerForClosedTab(tabId) {
 }
 
 function enqueueClosedTabLedgerPrune(tabId) {
-  const queued = COMMAND_EXECUTION_TAIL.then(async () => {
+  scheduleLaneWork({ kind: "ownerLedger", tabId }, async () => {
     await DURABLE_OWNER_STATE_READY;
     pruneDurableOwnerLedgerForClosedTab(tabId);
     try {
@@ -2127,12 +2358,11 @@ function enqueueClosedTabLedgerPrune(tabId) {
       DURABLE_MUTATION_OWNERS_ENABLED = false;
       UNRESOLVED_WORKER_RESTART_MUTATION_COUNT = 1;
     }
-  });
-  COMMAND_EXECUTION_TAIL = queued.catch(() => undefined);
+  }).catch(() => undefined);
 }
 
 function enqueueInitScriptEffectNavigationReconcile(tabId) {
-  const queued = COMMAND_EXECUTION_TAIL.then(async () => {
+  scheduleLaneWork({ kind: "ownerLedger", tabId }, async () => {
     await DURABLE_OWNER_STATE_READY;
     mergeLiveOwnersIntoDurableLedger();
     const registered = new Set(
@@ -2152,18 +2382,20 @@ function enqueueInitScriptEffectNavigationReconcile(tabId) {
       DURABLE_MUTATION_OWNERS_ENABLED = false;
       UNRESOLVED_WORKER_RESTART_MUTATION_COUNT = 1;
     }
-  });
-  COMMAND_EXECUTION_TAIL = queued.catch(() => undefined);
+  }).catch(() => undefined);
 }
 
-function enqueuePersistedBackgroundMutation(kind, operation) {
+function enqueuePersistedBackgroundMutation(kind, tabId, operation) {
   const backgroundSequence = ++BACKGROUND_MUTATION_SEQUENCE;
   const command = {
     id: `background:${String(kind)}:${DURABLE_OWNER_WORKER_BOOT_ID}:${backgroundSequence}`,
     kind: String(kind)
   };
-  const run = async () => {
+  const run = async (entry) => {
     await DURABLE_OWNER_STATE_READY;
+    if (WORKER_RELOAD_PENDING) {
+      throw bridgeError(ERROR_WORKER_RELOAD_PENDING, `extension worker reload pending; refusing ${String(kind)}`);
+    }
     const activitySequence = ++COMMAND_ACTIVITY_SEQUENCE;
     let persistedMutationMarker = false;
     COMMAND_IN_FLIGHT_COUNT += 1;
@@ -2186,8 +2418,7 @@ function enqueuePersistedBackgroundMutation(kind, operation) {
         UNRESOLVED_WORKER_RESTART_MUTATION_COUNT = 1;
         throw bridgeError(ERROR_ACTION_TARGET_INVALID, DURABLE_OWNER_STATE_LOAD_ERROR);
       }
-      const previousContext = ACTIVE_COMMAND_MUTATION_CONTEXT;
-      ACTIVE_COMMAND_MUTATION_CONTEXT = {
+      entry.context = {
         kind: String(kind),
         disableSequence: DURABLE_MUTATION_DISABLE_SEQUENCE,
         activitySequence
@@ -2195,12 +2426,12 @@ function enqueuePersistedBackgroundMutation(kind, operation) {
       try {
         return await operation();
       } finally {
-        ACTIVE_COMMAND_MUTATION_CONTEXT = previousContext;
+        entry.context = null;
       }
     } finally {
       if (persistedMutationMarker) {
         try {
-          await finishPersistedMutationCommand();
+          await finishPersistedMutationCommand(activitySequence);
         } catch (error) {
           DURABLE_OWNER_STATE_LOAD_ERROR =
             `persist background mutation completion failed: ${errorMessage(error)}`;
@@ -2214,9 +2445,7 @@ function enqueuePersistedBackgroundMutation(kind, operation) {
       COMMAND_LAST_COMPLETED_SEQUENCE = Math.max(COMMAND_LAST_COMPLETED_SEQUENCE, activitySequence);
     }
   };
-  const queued = COMMAND_EXECUTION_TAIL.then(run, run);
-  COMMAND_EXECUTION_TAIL = queued.catch(() => undefined);
-  return queued;
+  return scheduleLaneWork({ id: command.id, kind: command.kind, tabId }, run);
 }
 
 function isMutationCapableCommand(kind) {
@@ -2232,7 +2461,7 @@ function isMutationCapableCommand(kind) {
 
 
 function assertTabNotQuarantined(tabId, boundary) {
-  const context = ACTIVE_COMMAND_MUTATION_CONTEXT;
+  const context = activeMutationContext(normalizeStoredTabId(tabId));
   if (context?.kind === "operatorPanicCleanup" || context?.kind === "operatorPanicCloseTab") {
     return;
   }
@@ -2269,8 +2498,12 @@ function quarantineEntryForTab(tabId) {
   return DURABLE_OWNER_LEDGER.quarantinedTabs.find((entry) => entry.tabId === tabId) || null;
 }
 
-function assertPhysicalMutationAdmission(boundary, tabId = tabIdFromBoundary(boundary)) {
-  const context = ACTIVE_COMMAND_MUTATION_CONTEXT;
+function assertPhysicalMutationAdmission(
+  boundary,
+  tabId = tabIdFromBoundary(boundary),
+  commandKind = null
+) {
+  const context = activeMutationContext(tabId, commandKind);
   if (context?.kind === "operatorPanicCleanup" || context?.kind === "operatorPanicCloseTab") {
     return;
   }
@@ -2310,7 +2543,19 @@ async function executeScriptMutation(details, boundary) {
   return quarantineGuardedExecuteScript(details);
 }
 
-async function handleTrackedCommand(command) {
+// Tells the daemon that queueing ended, so it times execution, not the wait.
+function postCommandStarted(entry) {
+  postDaemonMessage({
+    type: "commandStarted",
+    id: entry.id,
+    queued_ms: Date.now() - entry.queuedAtMs,
+    lane: describeLane(entry)
+  }).catch((error) => {
+    console.warn(`Synapse command start notice dropped: ${errorMessage(error)}`);
+  });
+}
+
+async function handleTrackedCommand(command, entry) {
   await DURABLE_OWNER_STATE_READY;
   const kind = String(command?.kind || "");
   if (WORKER_RELOAD_PENDING && kind !== "operatorPanicDisable") {
@@ -2320,6 +2565,7 @@ async function handleTrackedCommand(command) {
     });
     return;
   }
+  postCommandStarted(entry);
   const mutationCapable = isMutationCapableCommand(kind);
   const activitySequence = ++COMMAND_ACTIVITY_SEQUENCE;
   const admittedDisableSequence = DURABLE_MUTATION_DISABLE_SEQUENCE;
@@ -2340,8 +2586,7 @@ async function handleTrackedCommand(command) {
     }
   }
   try {
-    const previousContext = ACTIVE_COMMAND_MUTATION_CONTEXT;
-    ACTIVE_COMMAND_MUTATION_CONTEXT = {
+    entry.context = {
       kind,
       disableSequence: admittedDisableSequence,
       activitySequence
@@ -2358,7 +2603,7 @@ async function handleTrackedCommand(command) {
         watchdog
       ]);
       if (outcome === "watchdog") {
-        ACTIVE_COMMAND_MUTATION_CONTEXT = previousContext;
+        entry.context = null;
         // The command is still running; its in-flight marker stays as evidence and
         // is resolved as a dead-worker marker by the reload this triggers.
         persistedMutationMarker = false;
@@ -2366,14 +2611,14 @@ async function handleTrackedCommand(command) {
       }
     } finally {
       clearTimeout(watchdogTimer);
-      // Restoring the context also strands a zombie continuation: its next physical
+      // Clearing the context also strands a zombie continuation: its next physical
       // boundary has no admission context and fails closed until the reload lands.
-      ACTIVE_COMMAND_MUTATION_CONTEXT = previousContext;
+      entry.context = null;
     }
   } finally {
     if (persistedMutationMarker) {
       try {
-        await finishPersistedMutationCommand();
+        await finishPersistedMutationCommand(activitySequence);
       } catch (error) {
         DURABLE_OWNER_STATE_LOAD_ERROR = `persist mutation completion failed: ${errorMessage(error)}`;
         DURABLE_MUTATION_OWNERS_ENABLED = false;
@@ -3026,7 +3271,7 @@ async function handleOpenTab(params) {
     createParams.windowId = openWindow.windowId;
   }
   try {
-    assertPhysicalMutationAdmission("chrome.tabs.create:openTab");
+    assertPhysicalMutationAdmission("chrome.tabs.create:openTab", null, "openTab");
     tab = await chrome.tabs.create(createParams);
   } catch (error) {
     throw bridgeError(ERROR_AXTREE_FAILED, `chrome.tabs.create(active=false): ${errorMessage(error)}`);
@@ -3722,7 +3967,7 @@ async function handleCookies(params) {
   } else if (operation === "set") {
     const setDetails = cookieSetDetails(params, url);
     try {
-      assertPhysicalMutationAdmission("chrome.cookies.set:cookies");
+      assertPhysicalMutationAdmission("chrome.cookies.set:cookies", null, "cookies");
       const cookie = await chrome.cookies.set(setDetails);
       if (!cookie) {
         throw new Error("chrome.cookies.set returned null");
@@ -3742,7 +3987,7 @@ async function handleCookies(params) {
     const candidates = await chrome.cookies.getAll(details);
     for (const cookie of candidates) {
       try {
-        assertPhysicalMutationAdmission("chrome.cookies.remove:cookies");
+        assertPhysicalMutationAdmission("chrome.cookies.remove:cookies", null, "cookies");
         const removed = await chrome.cookies.remove({
           url: cookieRemovalUrl(cookie, url),
           name: cookie.name,
@@ -3832,7 +4077,7 @@ async function handleStorageState(params) {
       for (const cookie of cookies) {
         try {
           const setDetails = cookieSetDetailsFromState(cookie);
-          assertPhysicalMutationAdmission("chrome.cookies.set:storageState");
+          assertPhysicalMutationAdmission("chrome.cookies.set:storageState", null, "storageState");
           const setCookie = await chrome.cookies.set(setDetails);
           if (!setCookie) {
             throw new Error("chrome.cookies.set returned null");
@@ -6555,7 +6800,7 @@ async function createDomActionPopupTabs(selected, beforeState, actionResult) {
     }
     let tab;
     try {
-      assertPhysicalMutationAdmission("chrome.tabs.create:domActionPopup");
+      assertPhysicalMutationAdmission("chrome.tabs.create:domActionPopup", selected.tabId);
       tab = await chrome.tabs.create(createParams);
     } catch (error) {
       throw bridgeError(
@@ -12370,7 +12615,7 @@ async function recordUnresolvedDebuggerCommandTimeout(
   timeoutMs
 ) {
   const tabId = normalizeStoredTabId(debuggee?.tabId);
-  const context = ACTIVE_COMMAND_MUTATION_CONTEXT;
+  const context = activeMutationContext(tabId);
   if (tabId === null || !context?.activitySequence) {
     // No tab identity means no target to quarantine; the command already failed.
     // Record evidence instead of closing mutation for every tab (#2271).
@@ -12820,6 +13065,7 @@ function recordDialogOpeningEvent(tabId, params) {
   }
   const autoHandle = enqueuePersistedBackgroundMutation(
     "dialogAutoHandle",
+    tabId,
     () => sendDebuggerCommand(
       { tabId },
       "Page.handleJavaScriptDialog",
@@ -13341,7 +13587,7 @@ async function handleOperatorPanicCleanup(params) {
   // Prior-instance rows are classified per target (absent => resolved, live =>
   // that tab quarantined) instead of refusing the whole cleanup.
   try {
-    await reconcileDurableOwners("operator_panic_cleanup_pre", { allowMutation: false });
+    await reconcileDurableOwners("operator_panic_cleanup_pre", { allowMutation: false, exclusive: true });
   } catch (error) {
     failures.push(`owner reconcile before cleanup: ${errorMessage(error)}`);
   }
@@ -13566,7 +13812,7 @@ async function handleOperatorPanicCleanup(params) {
   // Debugger-command timeouts: every session is now detached, so non-input rows
   // resolve; pending input releases are re-sent (de-escalation inside cleanup).
   try {
-    await reconcileDurableOwners("operator_panic_cleanup_post", { allowMutation: true });
+    await reconcileDurableOwners("operator_panic_cleanup_post", { allowMutation: true, exclusive: true });
   } catch (error) {
     failures.push(`owner reconcile after cleanup: ${errorMessage(error)}`);
   }

@@ -217,6 +217,48 @@ fn loose_object_schema(description: &'static str) -> Value {
     })
 }
 
+fn browser_evaluate_spec_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Spec for operation=evaluate.",
+        "additionalProperties": true,
+        "required": ["expression"],
+        "properties": {
+            "expression": {
+                "type": "string",
+                "description": "JavaScript for the page's main world. Parenthesize object literals; wrap async work in an async IIFE. With args or element_id it must be a function."
+            },
+            "await_promise": {
+                "type": "boolean",
+                "default": true,
+                "description": "Wait for a returned promise to settle, within timeout_ms."
+            },
+            "timeout_ms": {
+                "type": "integer",
+                "minimum": synapse_a11y::MIN_EVALUATE_TIMEOUT_MS,
+                "maximum": synapse_a11y::MAX_EVALUATE_TIMEOUT_MS,
+                "default": synapse_a11y::DEFAULT_EVALUATE_TIMEOUT_MS,
+                "description": "Execution budget in ms, not counting time queued behind earlier work on the same tab. BROWSER_EVALUATE_TIMEOUT means this budget elapsed; CHROME_COMMAND_QUEUE_TIMEOUT means the expression never ran."
+            },
+            "return_by_value": {
+                "type": "boolean",
+                "default": true,
+                "description": "Return the JSON value; false returns only type/description."
+            },
+            "args": {
+                "type": "array",
+                "description": "JSON arguments; expression is then called as a function with them."
+            },
+            "element_id": {
+                "type": "string",
+                "description": "Raw CDP only: call expression as fn(element, ...args)."
+            },
+            "cdp_target_id": { "type": "string", "description": "Tab to evaluate in; defaults to the session target." },
+            "window_hwnd": { "type": "integer", "minimum": 1, "maximum": 4_294_967_295_u64 }
+        }
+    })
+}
+
 fn browser_debugger_input_schema() -> Arc<Map<String, Value>> {
     let schema = json!({
         "type": "object",
@@ -256,7 +298,7 @@ fn browser_debugger_input_schema() -> Arc<Map<String, Value>> {
                 "maximum": 4_294_967_295_u64,
                 "description": "Optional browser window HWND folded into the selected operation spec."
             },
-            "evaluate": loose_object_schema("Spec for operation=evaluate."),
+            "evaluate": browser_evaluate_spec_schema(),
             "console_messages": loose_object_schema("Spec for operation=console_messages."),
             "reload_bridge": loose_object_schema("Spec for operation=reload_bridge."),
             "pdf": loose_object_schema("Spec for operation=pdf."),

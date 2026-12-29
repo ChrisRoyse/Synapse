@@ -2734,7 +2734,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "List or manage tabs in an already-open Chromium browser window through the normal Chrome bridge without debugger attach or OS foreground input (#1298/#1188). operation=list (default) returns window_choices when several background windows are unowned and ambiguous; repeat list with the chosen numeric window_hwnd to enumerate tabs; operation=select binds a listed tab as this MCP session target; operation=activate makes a listed tab active/highlighted inside its existing Chrome window without session target binding and fails closed if the requested Chrome window becomes the human OS foreground during the background activation; operation=new opens a background tab through the existing cdp_open_tab path; operation=close closes a same-session-owned tab through cdp_close_tab ownership checks. Human foreground is only an explicit discovery source for list/select when no session target/window is supplied; activate/new/close require an active/explicit browser context. Each row includes a ready-to-pass set_target payload with kind=cdp and cdp_target_id=chrome-tab:<id>."
+        description = "List or manage tabs in an already-open Chromium browser window through the normal Chrome bridge without debugger attach or OS foreground input (#1298/#1188). operation=list (default) returns window_choices when several background windows are unowned and ambiguous; repeat list with the chosen numeric window_hwnd to enumerate tabs; operation=select binds a listed tab as this MCP session target; operation=activate makes a listed tab active/highlighted inside its existing Chrome window without session target binding and fails closed if the requested Chrome window becomes the human OS foreground during the background activation; operation=new opens a background tab through the existing cdp_open_tab path; operation=close closes a same-session-owned tab through cdp_close_tab ownership checks. Human foreground is only an explicit discovery source for list/select when no session target/window is supplied; activate/new/close require an active/explicit browser context. select/activate/new/close return only the affected tab row plus target_count/active_tab_count/tabs_omitted; pass include_all_tabs=true for every row. Each row includes a ready-to-pass set_target payload with kind=cdp and cdp_target_id=chrome-tab:<id>."
     )]
     pub async fn browser_tabs(
         &self,
@@ -2807,6 +2807,7 @@ impl SynapseService {
                 source_of_truth: "visible Chromium windows, no tab query or binding".to_owned(),
                 mutation: None,
                 tabs: Vec::new(),
+                tabs_omitted: 0,
             });
             self.audit_action_result_for_session(TOOL, &result, &session_id)?;
             return result.map(Json);
@@ -2837,7 +2838,7 @@ impl SynapseService {
             "requested_url_len": params.url.as_deref().map(str::len),
         });
         self.audit_action_started_with_details_for_session(TOOL, &request_details, &session_id)?;
-        let result = self
+        let mut result = self
             .browser_tabs_dispatch(
                 &session_id,
                 window_context,
@@ -2845,6 +2846,11 @@ impl SynapseService {
                 &params,
             )
             .await;
+        if let Ok(response) = result.as_mut()
+            && !params.include_all_tabs
+        {
+            response.keep_affected_tab();
+        }
         self.audit_action_result_for_session(TOOL, &result, &session_id)?;
         result.map(Json)
     }
@@ -7825,6 +7831,7 @@ impl SynapseService {
             source_of_truth: "chrome.tabs.query via normal Synapse Chrome bridge".to_owned(),
             mutation: mutation.map(redact_browser_tabs_mutation_urls),
             tabs,
+            tabs_omitted: 0,
         })
     }
 
@@ -12992,12 +12999,10 @@ fn validate_browser_evaluate_params(params: &BrowserEvaluateParams) -> Result<()
     Ok(())
 }
 
-/// Maps a Chrome-bridge evaluate error into an `ErrorData`, reclassifying a
-/// command timeout (either the extension's structured `BROWSER_EVALUATE_TIMEOUT`
-/// or a legacy `"timed out after"` message from an older loaded bridge) into a
-/// single, structured `BROWSER_EVALUATE_TIMEOUT` result that names the budget and
-/// tells the agent to retry with a larger `timeout_ms` — distinct from a thrown
-/// JS exception (issue #1596). All other errors keep the bridge's own code.
+/// Maps a Chrome-bridge evaluate error into an `ErrorData`. Only the extension's
+/// structured `BROWSER_EVALUATE_TIMEOUT` means the caller's `timeout_ms` elapsed
+/// (#1596). Queue and transport deadlines keep their own code and wording: they
+/// used to be matched by text and misreported as the `timeout_ms` budget.
 fn classify_browser_evaluate_bridge_error(
     error: &crate::chrome_debugger_bridge::ChromeDebuggerBridgeError,
     scope: &str,
@@ -13016,13 +13021,11 @@ fn classify_browser_evaluate_error_parts(
     scope: &str,
     timeout_ms: u64,
 ) -> ErrorData {
-    let is_timeout =
-        code == error_codes::BROWSER_EVALUATE_TIMEOUT || detail.contains("timed out after");
-    if is_timeout {
+    if code == error_codes::BROWSER_EVALUATE_TIMEOUT {
         return mcp_error(
             error_codes::BROWSER_EVALUATE_TIMEOUT,
             format!(
-                "browser_evaluate ({scope} scope) Chrome bridge Runtime.evaluate was still running when the {timeout_ms} ms timeout_ms budget elapsed; the expression neither resolved nor threw. Retry with a larger timeout_ms (max {} ms) if the page work legitimately needs longer, or pass await_promise=false when evaluating a promise that never resolves. bridge_detail={detail}",
+                "browser_evaluate ({scope} scope) Chrome bridge Runtime.evaluate was still running when the {timeout_ms} ms timeout_ms budget elapsed; the expression neither resolved nor threw, and may keep running in the page, so read back any side effects before retrying. Retry with a larger timeout_ms (max {} ms) if the page work legitimately needs longer, or pass await_promise=false when evaluating a promise that never resolves. bridge_detail={detail}",
                 synapse_a11y::MAX_EVALUATE_TIMEOUT_MS
             ),
         );

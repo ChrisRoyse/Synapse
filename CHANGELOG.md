@@ -12,6 +12,17 @@
 
 ## Unreleased
 
+- Chrome Bridge 0.1.3 runs commands for different tabs concurrently. A slow
+  `browser_debugger` evaluate no longer makes navigation, tab listing or
+  evaluates on other tabs time out. Order within one tab is unchanged.
+- Time spent queued has its own deadline and error
+  (`CHROME_COMMAND_QUEUE_TIMEOUT`, never executed). Execution timeouts name the
+  deadline that fired and say when the outcome is unknown.
+  `BROWSER_EVALUATE_TIMEOUT` now only means the caller's `timeout_ms` elapsed.
+- `browser_tabs` select/activate/new/close return only the affected tab row,
+  the counts and `tabs_omitted`. Pass `include_all_tabs=true` for every row.
+- The `browser_debugger` schema documents the `evaluate` fields, including the
+  5000 ms default and 120000 ms maximum of `timeout_ms`.
 - Added the shared-daemon architecture so many agents can use Synapse at once
   against one RocksDB without leaked/duplicate instances: a single `--mode http`
   daemon owns the DB; stdio-only clients connect through a new `--mode connect`
