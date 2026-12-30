@@ -30,7 +30,7 @@ use rmcp::transport::streamable_http_server::{
     session::local::SessionError,
     session::{SessionState, SessionStore, SessionStoreError, local::LocalSessionManager},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use synapse_core::Health;
 use synapse_storage::{Db, cf};
 use tokio::{
@@ -72,7 +72,6 @@ const HTTP_BACKGROUND_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_BACKGROUND_TASK_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_SERVER_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_SERVER_TASK_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
-const TRAY_BODY_LIMIT_BYTES: usize = 64 * 1024;
 static HTTP_ACCEPTED_SOCKETS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static HTTP_ACCEPTED_SOCKETS_CURRENT: AtomicU64 = AtomicU64::new(0);
 static HTTP_MCP_REQUEST_STARTED_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -397,30 +396,17 @@ struct HttpBackgroundTaskDrainReport {
 
 #[derive(Debug)]
 struct HttpActivityOwnerDrainReport {
-    recorder_expected: bool,
-    recorder_present: bool,
-    recorder_owners_quiescent: bool,
-    a11y_expected: bool,
-    a11y_present: bool,
     a11y_owners_quiescent: bool,
     retained_a11y_bridge_task_owners: usize,
     win_event_shutdown_history: crate::WinEventShutdownHistoryReadback,
-    recorder_retained_owner_readback:
-        crate::m3::activity_recorder::ActivityRecorderRetainedOwnerReadback,
-    retained_interaction_hook_owners: usize,
     failures: Vec<String>,
 }
 
 impl HttpActivityOwnerDrainReport {
     fn safe_to_unlock(&self) -> bool {
-        (!self.recorder_expected || self.recorder_present)
-            && self.recorder_owners_quiescent
-            && (!self.a11y_expected || self.a11y_present)
-            && self.a11y_owners_quiescent
+        self.a11y_owners_quiescent
             && self.retained_a11y_bridge_task_owners == 0
             && self.win_event_shutdown_history.owners_quiescent()
-            && self.recorder_retained_owner_readback.safe_to_unlock()
-            && self.retained_interaction_hook_owners == 0
     }
 
     fn verdict(&self) -> anyhow::Result<()> {
@@ -435,36 +421,21 @@ impl HttpActivityOwnerDrainReport {
     }
 }
 
-async fn drain_http_activity_owners(
+/// The WinEvent bridge starts lazily with the first event subscription, so it may
+/// legitimately be absent; if present it must be proven stopped before unlock.
+async fn drain_http_event_owners(
     m3_state: &crate::m3::SharedM3State,
-    recorder_expected: bool,
-    a11y_expected: bool,
 ) -> HttpActivityOwnerDrainReport {
     let mut failures = Vec::new();
-    let (recorder, a11y_bridge) = match m3_state.lock() {
-        Ok(mut state) => (
-            state.activity_recorder.take(),
-            state.a11y_event_bridge.take(),
-        ),
+    let a11y_bridge = match m3_state.lock() {
+        Ok(mut state) => state.a11y_event_bridge.take(),
         Err(error) => {
             failures.push(format!(
-                "m3 state lock poisoned while taking recorder/a11y owners: {error}"
+                "m3 state lock poisoned while taking the a11y bridge owner: {error}"
             ));
-            (None, None)
+            None
         }
     };
-    let recorder_present = recorder.is_some();
-    let a11y_present = a11y_bridge.is_some();
-    if recorder_expected && !recorder_present {
-        failures.push("eagerly configured activity recorder was missing at shutdown".to_owned());
-    }
-    if a11y_expected && !a11y_present {
-        failures.push("eagerly configured a11y bridge was missing at shutdown".to_owned());
-    }
-
-    // Stop the event source first so no new record can race the recorder's
-    // session_end boundary. The bridge report includes its exact Tokio owner;
-    // dropping the subscription joins the OS hook thread before that await.
     let a11y_owners_quiescent = if let Some(bridge) = a11y_bridge {
         let report = bridge.shutdown().await;
         let quiescent = report.owners_quiescent();
@@ -473,18 +444,7 @@ async fn drain_http_activity_owners(
         }
         quiescent
     } else {
-        !a11y_expected
-    };
-
-    let recorder_owners_quiescent = if let Some(recorder) = recorder {
-        let report = recorder.shutdown().await;
-        let quiescent = report.owners_quiescent();
-        if let Err(error) = report.verdict() {
-            failures.push(format!("activity recorder: {error:#}"));
-        }
-        quiescent
-    } else {
-        !recorder_expected
+        failures.is_empty()
     };
     let retained_a11y_bridge_task_owners = crate::m3::a11y_events::retained_live_owner_count();
     if retained_a11y_bridge_task_owners != 0 {
@@ -496,31 +456,10 @@ async fn drain_http_activity_owners(
     if let Err(error) = win_event_shutdown_history.verdict() {
         failures.push(format!("WinEvent shutdown history: {error:#}"));
     }
-    let recorder_retained_owner_readback = crate::m3::activity_recorder::retained_owner_readback();
-    if !recorder_retained_owner_readback.safe_to_unlock() {
-        failures.push(format!(
-            "recorder retained-owner state is not safe to unlock after bounded cleanup: {recorder_retained_owner_readback:?}"
-        ));
-    }
-    let retained_interaction_hook_owners =
-        crate::m3::interaction_cadence::retained_live_owner_count();
-    if retained_interaction_hook_owners != 0 {
-        failures.push(format!(
-            "{retained_interaction_hook_owners} interaction-hook thread owner(s) remain live after bounded cleanup"
-        ));
-    }
-
     HttpActivityOwnerDrainReport {
-        recorder_expected,
-        recorder_present,
-        recorder_owners_quiescent,
-        a11y_expected,
-        a11y_present,
         a11y_owners_quiescent,
         retained_a11y_bridge_task_owners,
         win_event_shutdown_history,
-        recorder_retained_owner_readback,
-        retained_interaction_hook_owners,
         failures,
     }
 }
@@ -739,13 +678,11 @@ const fn http_lifetime_locks_safe_to_close(
     desktop_worker_active_owner_count: usize,
     retained_shutdown_task_owners_quiescent: bool,
     unresolved_shell_child_owners_quiescent: bool,
-    activity_recorder_retained_owners_quiescent: bool,
 ) -> bool {
     owners.safe_to_unlock()
         && desktop_worker_active_owner_count == 0
         && retained_shutdown_task_owners_quiescent
         && unresolved_shell_child_owners_quiescent
-        && activity_recorder_retained_owners_quiescent
 }
 
 fn close_or_retain_http_lifetime_locks(
@@ -766,16 +703,11 @@ fn close_or_retain_http_lifetime_locks(
     let unresolved_shell_child_owner_report = crate::m4::unresolved_shell_child_owner_report();
     let unresolved_shell_child_owners_quiescent =
         unresolved_shell_child_owner_report.safe_to_unlock();
-    let activity_recorder_retained_owner_readback =
-        crate::m3::activity_recorder::retained_owner_readback();
-    let activity_recorder_retained_owners_quiescent =
-        activity_recorder_retained_owner_readback.safe_to_unlock();
     if !http_lifetime_locks_safe_to_close(
         owners,
         desktop_worker_owner_report.active_owner_count,
         retained_shutdown_task_owners_quiescent,
         unresolved_shell_child_owners_quiescent,
-        activity_recorder_retained_owners_quiescent,
     ) {
         tracing::error!(
             code = "MCP_HTTP_LIFETIME_LOCKS_RETAINED",
@@ -787,14 +719,12 @@ fn close_or_retain_http_lifetime_locks(
             retained_shutdown_task_owner_report = ?retained_shutdown_task_owner_report,
             unresolved_shell_child_owners_quiescent,
             unresolved_shell_child_owner_report = ?unresolved_shell_child_owner_report,
-            activity_recorder_retained_owners_quiescent,
-            activity_recorder_retained_owner_readback = ?activity_recorder_retained_owner_readback,
             "one or more daemon-owned task sets remained live; retaining both lifetime locks until process teardown"
         );
         use std::io::Write as _;
         if let Err(stderr_error) = writeln!(
             std::io::stderr().lock(),
-            "synapse-mcp fatal shutdown error: reason={reason} owners={owners:?} desktop_worker_owners_quiescent={desktop_worker_owners_quiescent} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owners_quiescent={retained_shutdown_task_owners_quiescent} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owners_quiescent={unresolved_shell_child_owners_quiescent} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?} activity_recorder_retained_owners_quiescent={activity_recorder_retained_owners_quiescent} activity_recorder_retained_owner_readback={activity_recorder_retained_owner_readback:?}; daemon lifetime locks retained until process teardown"
+            "synapse-mcp fatal shutdown error: reason={reason} owners={owners:?} desktop_worker_owners_quiescent={desktop_worker_owners_quiescent} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owners_quiescent={retained_shutdown_task_owners_quiescent} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owners_quiescent={unresolved_shell_child_owners_quiescent} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?}; daemon lifetime locks retained until process teardown"
         ) {
             tracing::error!(
                 code = "MCP_HTTP_LIFETIME_LOCK_RETAIN_STDERR_WRITE_FAILED",
@@ -810,7 +740,7 @@ fn close_or_retain_http_lifetime_locks(
         std::mem::forget(shell_job_store);
         std::mem::forget(single_instance);
         anyhow::bail!(
-            "refused to release HTTP daemon lifetime locks after {reason}: owners={owners:?} desktop_worker_owners_quiescent={desktop_worker_owners_quiescent} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owners_quiescent={retained_shutdown_task_owners_quiescent} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owners_quiescent={unresolved_shell_child_owners_quiescent} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?} activity_recorder_retained_owners_quiescent={activity_recorder_retained_owners_quiescent} activity_recorder_retained_owner_readback={activity_recorder_retained_owner_readback:?}"
+            "refused to release HTTP daemon lifetime locks after {reason}: owners={owners:?} desktop_worker_owners_quiescent={desktop_worker_owners_quiescent} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owners_quiescent={retained_shutdown_task_owners_quiescent} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owners_quiescent={unresolved_shell_child_owners_quiescent} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?}"
         );
     }
     crate::single_instance::close_daemon_lifetime_locks(shell_job_store, single_instance)
@@ -942,67 +872,6 @@ fn start_http_runtime(
     active_http_sockets: ActiveHttpSockets,
 ) -> Result<HttpRuntimeStartup, HttpRuntimeStartupFailure> {
     let mut background_tasks = Vec::new();
-    let routine_miner = match crate::m3::routine_miner_job::spawn_periodic_miner(
-        service.m3_state_handle(),
-        shutdown_cancel.clone(),
-    )
-    .context("spawn periodic routine miner")
-    {
-        Ok(task) => task,
-        Err(error) => {
-            return Err(HttpRuntimeStartupFailure::new(
-                "routine_miner",
-                error,
-                background_tasks,
-                None,
-            ));
-        }
-    };
-    if let Some(task) = routine_miner {
-        background_tasks.push(own_http_background_task("routine_miner", task));
-    }
-
-    let intent_detector = match crate::m3::intent_events::spawn_intent_detector(
-        service.m3_state_handle(),
-        shutdown_cancel.clone(),
-    )
-    .context("spawn periodic intent detector")
-    {
-        Ok(task) => task,
-        Err(error) => {
-            return Err(HttpRuntimeStartupFailure::new(
-                "intent_detector",
-                error,
-                background_tasks,
-                None,
-            ));
-        }
-    };
-    if let Some(task) = intent_detector {
-        background_tasks.push(own_http_background_task("intent_detector", task));
-    }
-
-    let armed_routine_runner =
-        match crate::server::suggestions::spawn_periodic_armed_routine_runner(
-            service.clone(),
-            shutdown_cancel.clone(),
-        )
-        .context("spawn periodic armed routine runner")
-        {
-            Ok(task) => task,
-            Err(error) => {
-                return Err(HttpRuntimeStartupFailure::new(
-                    "armed_routine_runner",
-                    error,
-                    background_tasks,
-                    None,
-                ));
-            }
-        };
-    if let Some(task) = armed_routine_runner {
-        background_tasks.push(own_http_background_task("armed_routine_runner", task));
-    }
-
     let transcript_ingest =
         match crate::server::agent_transcripts::spawn_periodic_transcript_ingest(
             service.m3_state_handle(),
@@ -1088,8 +957,6 @@ async fn fail_http_startup_after_service(
     service: SynapseService,
     m3_state: crate::m3::SharedM3State,
     m2_emitter_owner: M2EmitterOwner,
-    recorder_expected: bool,
-    a11y_expected: bool,
     shutdown_cancel: CancellationToken,
     connection_closed_cancel: CancellationToken,
     shell_job_store_lock_guard: crate::single_instance::ShellJobStoreLockGuard,
@@ -1155,8 +1022,7 @@ async fn fail_http_startup_after_service(
             .map_err(anyhow::Error::new),
     );
 
-    let activity_drain =
-        drain_http_activity_owners(&m3_state, recorder_expected, a11y_expected).await;
+    let activity_drain = drain_http_event_owners(&m3_state).await;
     let activity_owners_quiescent = activity_drain.safe_to_unlock();
     let win_event_shutdown_history_quiescent =
         activity_drain.win_event_shutdown_history.owners_quiescent();
@@ -1805,7 +1671,7 @@ pub(super) async fn serve(
         m4_config,
     )
     .context("initialize shared HTTP service state")?;
-    let m3_state_for_recorder = service.m3_state_handle();
+    let m3_state_for_shutdown = service.m3_state_handle();
     let m2_emitter_owner = take_m2_emitter_owner(&service);
 
     // Eager storage open + maintenance startup: validate RocksDB and retain the
@@ -1814,7 +1680,7 @@ pub(super) async fn serve(
     // storage while retention is inert. The handle is cached and reused by the
     // reflex runtime, so there is no open-then-reopen race.
     {
-        let open_or_maintenance_result = match m3_state_for_recorder.lock() {
+        let open_or_maintenance_result = match m3_state_for_shutdown.lock() {
             Ok(mut state) => Some(
                 state
                     .ensure_storage()
@@ -1837,10 +1703,8 @@ pub(super) async fn serve(
                     None,
                 ),
                 service,
-                Arc::clone(&m3_state_for_recorder),
+                Arc::clone(&m3_state_for_shutdown),
                 m2_emitter_owner,
-                false,
-                false,
                 shutdown_cancel,
                 connection_closed_cancel,
                 shell_job_store_lock_guard,
@@ -1874,10 +1738,8 @@ pub(super) async fn serve(
                     None,
                 ),
                 service,
-                m3_state_for_recorder,
+                m3_state_for_shutdown,
                 m2_emitter_owner,
-                false,
-                false,
                 shutdown_cancel,
                 connection_closed_cancel,
                 shell_job_store_lock_guard,
@@ -1889,75 +1751,6 @@ pub(super) async fn serve(
             code = "MCP_DAEMON_STORAGE_OPENED_AND_MAINTENANCE_STARTED",
             db_path = %db_path.display(),
             "daemon storage opened eagerly and storage maintenance tasks started at startup"
-        );
-    }
-
-    // Always-on activity recorder (#837): started eagerly so the operator
-    // timeline records whenever the daemon runs, before any tool call can
-    // lazily start a recorder-less WinEvent bridge. A recorder that cannot
-    // record is a startup failure, not a degraded mode.
-    {
-        let recorder_result = match m3_state_for_recorder.lock() {
-            Ok(mut state) => Some(state.ensure_activity_recorder(sse_state.event_bus())),
-            Err(poisoned) => {
-                drop(poisoned);
-                None
-            }
-        };
-        let Some(recorder_result) = recorder_result else {
-            drop(listener);
-            return fail_http_startup_after_service(
-                HttpRuntimeStartupFailure::new(
-                    "activity_recorder_state_lock",
-                    anyhow::anyhow!(
-                        "m3 service state lock poisoned during activity recorder startup"
-                    ),
-                    Vec::new(),
-                    None,
-                ),
-                service,
-                Arc::clone(&m3_state_for_recorder),
-                m2_emitter_owner,
-                false,
-                false,
-                shutdown_cancel,
-                connection_closed_cancel,
-                shell_job_store_lock_guard,
-                single_instance_guard,
-            )
-            .await;
-        };
-        if let Err(error) = recorder_result {
-            let detail = format!("{error:#}");
-            tracing::error!(
-                code = "TIMELINE_RECORDER_START_FAILED",
-                db_path = %db_path.display(),
-                detail = %detail,
-                "refusing to start: activity recorder failed at daemon startup"
-            );
-            drop(listener);
-            return fail_http_startup_after_service(
-                HttpRuntimeStartupFailure::new(
-                    "activity_recorder_start",
-                    anyhow::anyhow!(detail),
-                    Vec::new(),
-                    None,
-                ),
-                service,
-                m3_state_for_recorder,
-                m2_emitter_owner,
-                false,
-                false,
-                shutdown_cancel,
-                connection_closed_cancel,
-                shell_job_store_lock_guard,
-                single_instance_guard,
-            )
-            .await;
-        }
-        tracing::info!(
-            code = "MCP_DAEMON_ACTIVITY_RECORDER_STARTED",
-            "activity recorder started eagerly at startup"
         );
     }
 
@@ -1979,10 +1772,8 @@ pub(super) async fn serve(
             return fail_http_startup_after_service(
                 failure,
                 service,
-                m3_state_for_recorder,
+                m3_state_for_shutdown,
                 m2_emitter_owner,
-                true,
-                true,
                 shutdown_cancel,
                 connection_closed_cancel,
                 shell_job_store_lock_guard,
@@ -2308,7 +2099,7 @@ pub(super) async fn serve(
     shutdown_failures.inspect_final_session_ids(&final_session_ids);
     // Stop the WinEvent source before the recorder so session_end is the final
     // timeline row, then require terminal readback from all Tokio/OS owners.
-    let activity_drain = drain_http_activity_owners(&m3_state_for_recorder, true, true).await;
+    let activity_drain = drain_http_event_owners(&m3_state_for_shutdown).await;
     let activity_owners_quiescent = activity_drain.safe_to_unlock();
     let win_event_shutdown_history_quiescent =
         activity_drain.win_event_shutdown_history.owners_quiescent();
@@ -2342,7 +2133,7 @@ pub(super) async fn serve(
     drop(service);
     drop(shutdown_cancel);
     drop(connection_closed_cancel);
-    let storage_owner_readback = m3_storage_owner_readback(&m3_state_for_recorder);
+    let storage_owner_readback = m3_storage_owner_readback(&m3_state_for_shutdown);
     tracing::info!(
         code = "MCP_HTTP_STORAGE_SERVICE_OWNER_FINAL_READBACK",
         source = shutdown_source,
@@ -2355,7 +2146,7 @@ pub(super) async fn serve(
             format!("readback={storage_owner_readback:?}"),
         );
     }
-    drop(m3_state_for_recorder);
+    drop(m3_state_for_shutdown);
     let owners = HttpLifetimeOwnerReadback {
         authority_finalizers_quiescent,
         session_input_owners_quiescent,
@@ -2608,17 +2399,9 @@ fn router(
         ))
         .layer(middleware::from_fn(record_mcp_transport_diagnostics));
     // Loopback-only companion routes: the tray overlay's status poll and recorder
-    // toggle, plus the approval toast activation link.
+    // approval toast activation link.
     let local_routes = Router::new()
         .route("/tray/state.json", get(tray_state))
-        .route(
-            "/tray/timeline/pause",
-            post(tray_timeline_pause).layer(DefaultBodyLimit::max(TRAY_BODY_LIMIT_BYTES)),
-        )
-        .route(
-            "/tray/timeline/resume",
-            post(tray_timeline_resume).layer(DefaultBodyLimit::max(TRAY_BODY_LIMIT_BYTES)),
-        )
         .route("/approval/activate", get(approval_activate));
     let app = Router::new()
         .merge(local_routes)
@@ -3375,9 +3158,7 @@ struct TrayStateResponse {
     timings: TrayStateTimings,
     sessions: TrayPanel,
     lease: TrayPanel,
-    timeline: TrayPanel,
     approvals: TrayPanel,
-    demo_recording: TrayPanel,
 }
 
 #[derive(Serialize)]
@@ -3426,24 +3207,6 @@ impl TrayPanel {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TrayTimelinePauseRequest {
-    #[serde(default)]
-    duration_ms: Option<u64>,
-}
-
-#[derive(Serialize)]
-struct TrayTimelineControlResponse<T>
-where
-    T: Serialize,
-{
-    ok: bool,
-    trigger: &'static str,
-    source_of_truth: &'static str,
-    readback: T,
-}
-
 #[derive(Serialize)]
 struct TrayApprovalSurface {
     tool: &'static str,
@@ -3472,12 +3235,6 @@ async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Respo
     let lease = tray_timed_state_segment(&mut timing_segments, "lease", || {
         TrayPanel::ok("control_lease_status", synapse_action::lease::status())
     });
-    let timeline = tray_timed_state_segment(&mut timing_segments, "timeline", || {
-        match state.health_service.timeline_stats_snapshot() {
-            Ok(snapshot) => TrayPanel::ok("timeline_stats", snapshot),
-            Err(error) => TrayPanel::error("timeline_stats", format!("{error:?}")),
-        }
-    });
     let approvals = tray_timed_state_segment(&mut timing_segments, "approvals", || {
         match state.health_service.approval_queue_snapshot(None) {
             Ok(rows) => TrayPanel::ok(
@@ -3489,12 +3246,6 @@ async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Respo
                 },
             ),
             Err(error) => TrayPanel::error("approval_list", format!("{error:?}")),
-        }
-    });
-    let demo_recording = tray_timed_state_segment(&mut timing_segments, "demo_recording", || {
-        match state.health_service.demo_record_status_snapshot() {
-            Ok(snapshot) => TrayPanel::ok("demo_record_status", snapshot),
-            Err(error) => TrayPanel::error("demo_record_status", format!("{error:?}")),
         }
     });
     let timings = TrayStateTimings {
@@ -3511,9 +3262,7 @@ async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Respo
         timings,
         sessions,
         lease,
-        timeline,
         approvals,
-        demo_recording,
     };
     with_local_security_headers(Json(response).into_response())
 }
@@ -3542,90 +3291,6 @@ fn tray_push_state_timing(
 
 fn tray_elapsed_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-async fn tray_timeline_pause(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    Json(request): Json<TrayTimelinePauseRequest>,
-) -> Response {
-    if let Err(response) = require_local_request(&state, &headers) {
-        return with_local_security_headers(response);
-    }
-    let params = crate::m3::timeline_control::TimelinePauseParams {
-        duration_ms: request.duration_ms,
-    };
-    match state.health_service.tray_timeline_pause(params) {
-        Ok(readback) => with_local_security_headers(
-            Json(TrayTimelineControlResponse {
-                ok: true,
-                trigger: "tray.timeline_pause",
-                source_of_truth: "CF_KV timeline recorder control row + live recorder gate",
-                readback,
-            })
-            .into_response(),
-        ),
-        Err(error) => with_local_security_headers(tray_error_response(
-            StatusCode::BAD_REQUEST,
-            &tray_error_code(&error),
-            &error.message,
-            error.data,
-        )),
-    }
-}
-
-async fn tray_timeline_resume(State(state): State<HttpState>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_local_request(&state, &headers) {
-        return with_local_security_headers(response);
-    }
-    match state
-        .health_service
-        .tray_timeline_resume(crate::m3::timeline_control::TimelineResumeParams::default())
-    {
-        Ok(readback) => with_local_security_headers(
-            Json(TrayTimelineControlResponse {
-                ok: true,
-                trigger: "tray.timeline_resume",
-                source_of_truth: "CF_KV timeline recorder control row + live recorder gate",
-                readback,
-            })
-            .into_response(),
-        ),
-        Err(error) => with_local_security_headers(tray_error_response(
-            StatusCode::BAD_REQUEST,
-            &tray_error_code(&error),
-            &error.message,
-            error.data,
-        )),
-    }
-}
-
-fn tray_error_response(
-    status: StatusCode,
-    code: &str,
-    message: &str,
-    data: Option<serde_json::Value>,
-) -> Response {
-    (
-        status,
-        Json(serde_json::json!({
-            "ok": false,
-            "code": code,
-            "message": message,
-            "data": data,
-        })),
-    )
-        .into_response()
-}
-
-fn tray_error_code(error: &rmcp::ErrorData) -> String {
-    error
-        .data
-        .as_ref()
-        .and_then(|data| data.get("code"))
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| format!("{:?}", error.code))
 }
 
 async fn approval_activate(

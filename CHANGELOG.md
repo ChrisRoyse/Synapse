@@ -12,6 +12,11 @@
 
 ## Unreleased
 
+- Removed activity tracking: the `timeline`, `episode`, `routine` and `assist`
+  tools, the activity recorder and its input hook, routine mining, intent
+  detection, armed routines, demo recording, and the tray pause control. The
+  daemon no longer records window, browser, clipboard or typing activity. Rows
+  already on disk stay; `privacy operation=purge` deletes them.
 - Removed the `reality`, `verification`, `hygiene` and `replay` tools, the
   `profile` reality-write grant, and `privacy` redaction by hygiene flag. Stored
   rows are left in place. `observe`, `find`, `read_text` and page text still

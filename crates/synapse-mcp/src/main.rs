@@ -628,7 +628,6 @@ struct StdioLifetimeLockReadiness {
     desktop_worker_owners_quiescent: bool,
     retained_shutdown_task_owners_quiescent: bool,
     unresolved_shell_child_owners_quiescent: bool,
-    activity_recorder_retained_owners_quiescent: bool,
 }
 
 const fn stdio_lifetime_locks_safe_to_close(readiness: StdioLifetimeLockReadiness) -> bool {
@@ -641,7 +640,6 @@ const fn stdio_lifetime_locks_safe_to_close(readiness: StdioLifetimeLockReadines
         && readiness.desktop_worker_owners_quiescent
         && readiness.retained_shutdown_task_owners_quiescent
         && readiness.unresolved_shell_child_owners_quiescent
-        && readiness.activity_recorder_retained_owners_quiescent
 }
 
 fn close_stdio_lifetime_locks(
@@ -659,15 +657,9 @@ fn close_stdio_lifetime_locks(
     let unresolved_shell_child_owner_report = crate::m4::unresolved_shell_child_owner_report();
     let unresolved_shell_child_owners_quiescent =
         unresolved_shell_child_owner_report.safe_to_unlock();
-    let activity_recorder_retained_owner_readback =
-        crate::m3::activity_recorder::retained_owner_readback();
-    let activity_recorder_retained_owners_quiescent =
-        activity_recorder_retained_owner_readback.safe_to_unlock();
     readiness.desktop_worker_owners_quiescent = desktop_worker_owners_quiescent;
     readiness.retained_shutdown_task_owners_quiescent = retained_shutdown_task_owners_quiescent;
     readiness.unresolved_shell_child_owners_quiescent = unresolved_shell_child_owners_quiescent;
-    readiness.activity_recorder_retained_owners_quiescent =
-        activity_recorder_retained_owners_quiescent;
     if !stdio_lifetime_locks_safe_to_close(readiness) {
         tracing::error!(
             code = "MCP_STDIO_LIFETIME_LOCKS_RETAINED",
@@ -684,14 +676,12 @@ fn close_stdio_lifetime_locks(
             retained_shutdown_task_owner_report = ?retained_shutdown_task_owner_report,
             unresolved_shell_child_owners_quiescent = readiness.unresolved_shell_child_owners_quiescent,
             unresolved_shell_child_owner_report = ?unresolved_shell_child_owner_report,
-            activity_recorder_retained_owners_quiescent = readiness.activity_recorder_retained_owners_quiescent,
-            activity_recorder_retained_owner_readback = ?activity_recorder_retained_owner_readback,
             "one or more stdio daemon task owners remained live; retaining both daemon lifetime locks until process teardown"
         );
         use std::io::Write as _;
         if let Err(stderr_error) = writeln!(
             std::io::stderr().lock(),
-            "synapse-mcp fatal shutdown error: reason={reason} readiness={readiness:?} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?} activity_recorder_retained_owner_readback={activity_recorder_retained_owner_readback:?}; daemon lifetime locks retained until process teardown"
+            "synapse-mcp fatal shutdown error: reason={reason} readiness={readiness:?} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?}; daemon lifetime locks retained until process teardown"
         ) {
             tracing::error!(
                 code = "MCP_STDIO_LIFETIME_LOCK_RETAIN_STDERR_WRITE_FAILED",
@@ -710,7 +700,7 @@ fn close_stdio_lifetime_locks(
         std::mem::forget(shell_job_store);
         std::mem::forget(single_instance);
         anyhow::bail!(
-            "refused to release daemon lifetime locks after {reason}: readiness={readiness:?} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?} activity_recorder_retained_owner_readback={activity_recorder_retained_owner_readback:?}"
+            "refused to release daemon lifetime locks after {reason}: readiness={readiness:?} desktop_worker_owner_report={desktop_worker_owner_report:?} retained_shutdown_task_owner_report={retained_shutdown_task_owner_report:?} unresolved_shell_child_owner_report={unresolved_shell_child_owner_report:?}"
         );
     }
     crate::single_instance::close_daemon_lifetime_locks(shell_job_store, single_instance)
@@ -1220,7 +1210,6 @@ async fn run_stdio(
                     desktop_worker_owners_quiescent: false,
                     retained_shutdown_task_owners_quiescent: false,
                     unresolved_shell_child_owners_quiescent: false,
-                    activity_recorder_retained_owners_quiescent: false,
                 },
                 "stdio operator hotkey install failure",
             );
@@ -1295,7 +1284,6 @@ async fn run_stdio(
                         desktop_worker_owners_quiescent: false,
                         retained_shutdown_task_owners_quiescent: false,
                         unresolved_shell_child_owners_quiescent: false,
-                        activity_recorder_retained_owners_quiescent: false,
                     },
                     "stdio connection closed before init",
                 );
@@ -1362,7 +1350,6 @@ async fn run_stdio(
                         desktop_worker_owners_quiescent: false,
                         retained_shutdown_task_owners_quiescent: false,
                         unresolved_shell_child_owners_quiescent: false,
-                        activity_recorder_retained_owners_quiescent: false,
                     },
                     "stdio startup failure",
                 );
@@ -1436,7 +1423,6 @@ async fn run_stdio(
                     desktop_worker_owners_quiescent: false,
                     retained_shutdown_task_owners_quiescent: false,
                     unresolved_shell_child_owners_quiescent: false,
-                    activity_recorder_retained_owners_quiescent: false,
                 },
                 "stdio signal before init",
             );
@@ -1521,7 +1507,6 @@ async fn run_stdio(
                     desktop_worker_owners_quiescent: false,
                     retained_shutdown_task_owners_quiescent: false,
                     unresolved_shell_child_owners_quiescent: false,
-                    activity_recorder_retained_owners_quiescent: false,
                 },
                 "stdio service completion",
             );
@@ -1606,7 +1591,6 @@ async fn run_stdio(
                     desktop_worker_owners_quiescent: false,
                     retained_shutdown_task_owners_quiescent: false,
                     unresolved_shell_child_owners_quiescent: false,
-                    activity_recorder_retained_owners_quiescent: false,
                 },
                 "stdio signal after init",
             );

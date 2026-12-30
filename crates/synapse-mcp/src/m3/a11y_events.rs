@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 
@@ -12,8 +12,6 @@ use synapse_a11y::{
 use synapse_core::{Event, EventFilter, EventSource, ForegroundContext};
 use synapse_reflex::EventBus;
 use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle};
-
-use super::activity_recorder::ActivityRecorder;
 
 pub struct A11yEventBridge {
     subscription: Option<WinEventSubscription>,
@@ -199,23 +197,17 @@ impl A11yEventBridge {
         })
     }
 
-    pub(crate) fn start_prepared(
-        prepared: PreparedA11yEventBridge,
-        event_bus: EventBus,
-        activity_recorder: Option<Arc<ActivityRecorder>>,
-    ) -> Self {
+    pub(crate) fn start_prepared(prepared: PreparedA11yEventBridge, event_bus: EventBus) -> Self {
         let PreparedA11yEventBridge {
             subscription,
             receiver,
         } = prepared;
-        let recorder_attached = activity_recorder.is_some();
-        let task = tokio::spawn(run_bridge(event_bus, receiver, activity_recorder));
+        let task = tokio::spawn(run_bridge(event_bus, receiver));
         tracing::info!(
             code = "M3_A11Y_EVENT_BRIDGE_STARTED",
             thread_id = subscription.readback().thread_id,
             hook_count = subscription.readback().hook_count,
             event_ids = ?subscription.readback().event_ids,
-            recorder_attached,
             "M3 a11y WinEvent bridge started"
         );
         Self {
@@ -224,12 +216,9 @@ impl A11yEventBridge {
         }
     }
 
-    pub(crate) fn start(
-        event_bus: EventBus,
-        activity_recorder: Option<Arc<ActivityRecorder>>,
-    ) -> synapse_a11y::A11yResult<Self> {
+    pub(crate) fn start(event_bus: EventBus) -> synapse_a11y::A11yResult<Self> {
         let prepared = Self::prepare()?;
-        Ok(Self::start_prepared(prepared, event_bus, activity_recorder))
+        Ok(Self::start_prepared(prepared, event_bus))
     }
 
     pub(crate) async fn shutdown(mut self) -> A11yEventBridgeShutdownReport {
@@ -360,16 +349,9 @@ impl Drop for A11yEventBridge {
     }
 }
 
-async fn run_bridge(
-    event_bus: EventBus,
-    mut receiver: UnboundedReceiver<AccessibleEvent>,
-    activity_recorder: Option<Arc<ActivityRecorder>>,
-) {
+async fn run_bridge(event_bus: EventBus, mut receiver: UnboundedReceiver<AccessibleEvent>) {
     let mut next_seq = 1_u64;
     while let Some(accessible_event) = receiver.recv().await {
-        if let Some(recorder) = &activity_recorder {
-            recorder.record_accessible_event(&accessible_event);
-        }
         let event = event_from_accessible(&accessible_event, next_seq);
         next_seq = next_seq.saturating_add(1);
         let report = event_bus.publish(event.clone());

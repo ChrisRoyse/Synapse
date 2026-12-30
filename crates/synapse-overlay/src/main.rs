@@ -51,7 +51,6 @@ mod tray {
     const WM_TRAY: u32 = WM_APP + 0x510;
     const WM_STATUS: u32 = WM_APP + 0x511;
     const TRAY_UID: u32 = 0x5100;
-    const MENU_TOGGLE_RECORDING: usize = 1002;
     const MENU_REFRESH: usize = 1003;
     const MENU_QUIT: usize = 1004;
     const DEFAULT_BASE_URL: &str = "http://127.0.0.1:7700";
@@ -75,8 +74,6 @@ mod tray {
 
     #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
     struct TraySnapshot {
-        recorder_paused: bool,
-        demo_armed: bool,
         pending_approvals: usize,
         active_sessions: usize,
         lease_holder: Option<String>,
@@ -85,27 +82,11 @@ mod tray {
 
     impl TraySnapshot {
         fn tip(&self) -> String {
-            let recorder = if self.recorder_paused {
-                "paused"
-            } else {
-                "recording"
-            };
-            let demo = if self.demo_armed {
-                "demo armed"
-            } else {
-                "demo off"
-            };
             format!(
-                "Synapse {recorder}; {demo}; approvals {}; sessions {}",
+                "Synapse connected; approvals {}; sessions {}",
                 self.pending_approvals, self.active_sessions
             )
         }
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-    struct ToggleOnceOutput {
-        before: TraySnapshot,
-        after: TraySnapshot,
     }
 
     struct AppState {
@@ -117,19 +98,7 @@ mod tray {
     pub fn run() -> Result<()> {
         if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
             println!(
-                "Usage: synapse-overlay [--status-once|--toggle-once]\n\nStarts the Synapse Windows tray companion."
-            );
-            return Ok(());
-        }
-        if std::env::args().any(|arg| arg == "--toggle-once") {
-            let app = app_state_from_env()?;
-            let before = poll_state(&app)?;
-            toggle_recording(&app)?;
-            let after = poll_state(&app)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&ToggleOnceOutput { before, after })
-                    .context("encode tray toggle status")?
+                "Usage: synapse-overlay [--status-once]\n\nStarts the Synapse Windows tray companion."
             );
             return Ok(());
         }
@@ -248,13 +217,6 @@ mod tray {
                 let command = wparam.0 & 0xffff;
                 if app_from_window(hwnd).is_some() {
                     match command {
-                        MENU_TOGGLE_RECORDING => {
-                            if let Some(app) = clone_app_from_window(hwnd) {
-                                thread::spawn(move || {
-                                    let _ = toggle_recording(&app);
-                                });
-                            }
-                        }
                         MENU_REFRESH => {
                             if let Some(app) = clone_app_from_window(hwnd) {
                                 thread::spawn(move || {
@@ -387,24 +349,6 @@ mod tray {
             DaemonState::Connected(snapshot) => {
                 append_disabled(
                     menu,
-                    &format!(
-                        "Recorder: {}",
-                        if snapshot.recorder_paused {
-                            "paused"
-                        } else {
-                            "recording"
-                        }
-                    ),
-                )?;
-                append_disabled(
-                    menu,
-                    &format!(
-                        "Demo mode: {}",
-                        if snapshot.demo_armed { "armed" } else { "off" }
-                    ),
-                )?;
-                append_disabled(
-                    menu,
                     &format!("Pending approvals: {}", snapshot.pending_approvals),
                 )?;
                 append_disabled(
@@ -417,17 +361,6 @@ mod tray {
                         "Lease: {}",
                         snapshot.lease_holder.as_deref().unwrap_or("none")
                     ),
-                )?;
-                append(menu, 0, "", MF_SEPARATOR)?;
-                append(
-                    menu,
-                    MENU_TOGGLE_RECORDING,
-                    if snapshot.recorder_paused {
-                        "Resume recording"
-                    } else {
-                        "Pause recording"
-                    },
-                    MF_STRING,
                 )?;
             }
             DaemonState::Disconnected(error) => {
@@ -474,20 +407,6 @@ mod tray {
             .lock()
             .map_err(|_| anyhow!("tray state lock poisoned"))? = state;
         Ok(())
-    }
-
-    fn toggle_recording(app: &AppState) -> Result<()> {
-        let paused = match poll_state(app) {
-            Ok(snapshot) => snapshot.recorder_paused,
-            Err(error) => bail!("{error:#}"),
-        };
-        let endpoint = if paused {
-            "/tray/timeline/resume"
-        } else {
-            "/tray/timeline/pause"
-        };
-        post_json(app, endpoint, "{}")?;
-        refresh_snapshot(app)
     }
 
     fn poll_state(app: &AppState) -> Result<TraySnapshot> {
@@ -550,39 +469,7 @@ mod tray {
             .with_context(|| format!("read {endpoint} body"))
     }
 
-    fn post_json(app: &AppState, endpoint: &str, body: &'static str) -> Result<()> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .context("build tray HTTP runtime")?;
-        runtime.block_on(async {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-                .build()
-                .context("build tray HTTP client")?;
-            let base = app.base_url.trim_end_matches('/');
-            client
-                .post(format!("{base}{endpoint}"))
-                .bearer_auth(&app.token)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body)
-                .send()
-                .await
-                .with_context(|| format!("POST {endpoint}"))?
-                .error_for_status()
-                .with_context(|| format!("{endpoint} status"))?;
-            Ok(())
-        })
-    }
-
     fn parse_snapshot(health: &HealthResponse, state: &TrayState) -> TraySnapshot {
-        let recorder_paused = state
-            .timeline
-            .data
-            .get("recorder")
-            .and_then(|recorder| recorder.get("paused"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
         let pending_approvals = state
             .approvals
             .data
@@ -616,23 +503,7 @@ mod tray {
             .get("owner_session_id")
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned);
-        let demo_armed = state
-            .demo_recording
-            .data
-            .get("armed")
-            .and_then(serde_json::Value::as_bool)
-            .or_else(|| {
-                state
-                    .hygiene
-                    .data
-                    .get("demo")
-                    .and_then(|demo| demo.get("armed"))
-                    .and_then(serde_json::Value::as_bool)
-            })
-            .unwrap_or(false);
         TraySnapshot {
-            recorder_paused,
-            demo_armed,
             pending_approvals,
             active_sessions,
             lease_holder,
@@ -649,14 +520,9 @@ mod tray {
     #[derive(Deserialize)]
     struct TrayState {
         sessions: TrayPanel,
-        timeline: TrayPanel,
         approvals: TrayPanel,
         #[serde(default)]
         lease: TrayPanel,
-        #[serde(default)]
-        demo_recording: TrayPanel,
-        #[serde(default)]
-        hygiene: TrayPanel,
     }
 
     #[derive(Default, Deserialize)]

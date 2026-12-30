@@ -31,9 +31,8 @@ pub use ocr::{
 pub use ocr::{read_text_request_for_captured_bitmap, read_text_request_from_bgra};
 use search::{element_match, entity_match};
 pub use sources::{
-    ClipboardTimelineSample, FsRecentTracker, FsTimelineEvent,
-    hidden_desktop_input_from_worker_snapshot, populate_clipboard_summary, populate_fs_recent,
-    timeline_clipboard_enabled, timeline_file_activity_enabled,
+    FsRecentTracker, hidden_desktop_input_from_worker_snapshot, populate_clipboard_summary,
+    populate_fs_recent,
 };
 use sources::{
     element_input_from_id, platform_input, synthetic_notepad_input, window_input_from_hwnd,

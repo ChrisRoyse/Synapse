@@ -40,10 +40,9 @@ use super::{
 };
 use crate::m1::{
     BrowserEvaluateOutput, BrowserEvaluateOutputFormat, BrowserTabsActivationVisualReadback,
-    BrowserTabsMutation, BrowserTabsOperation, CaptureRetryEvidence, ClipboardTimelineSample,
-    FsTimelineEvent, effective_ocr_backend, hidden_desktop_input_from_worker_snapshot,
+    BrowserTabsMutation, BrowserTabsOperation, CaptureRetryEvidence, effective_ocr_backend,
+    hidden_desktop_input_from_worker_snapshot,
 };
-use crate::m3::activity_recorder::BrowserNavigationEvent;
 use crate::server::session_continuity::PersistedCdpTargetOwner;
 use crate::server::target_claims::{
     DEFAULT_TARGET_CLAIM_TTL_MS, TargetClaimAdoptParams, TargetClaimAdoptResponse,
@@ -82,7 +81,7 @@ use synapse_action::{BackendResolutionPolicy, ResolvedBackend, VigemBackend};
 use synapse_core::{
     ForegroundContext, HudFieldError, HudReadings, InputBackendCapability, InputBackendDiagnostics,
     OcrResult, PERCEIVED_TEXT_UNTRUSTED_NOTICE, Profile, Rect, SuspectedInjectionAnnotation,
-    error_codes, types::TimelineActor,
+    error_codes,
 };
 use synapse_perception::ObservationAssembler;
 #[cfg(windows)]
@@ -419,7 +418,6 @@ impl SynapseService {
         } else {
             target_cdp_id(&target)
         };
-        let mut fs_timeline_events = Vec::new();
         // Scope the (non-Send) state guard so it is released before any await.
         let mut input = {
             let state = self.m1_state()?;
@@ -447,7 +445,7 @@ impl SynapseService {
                 crate::m1::global_only_input(&state)
             };
             if include.fs && input.fs_recent.is_empty() {
-                fs_timeline_events = populate_fs_recent(&mut input, &state.fs_recent_tracker);
+                populate_fs_recent(&mut input, &state.fs_recent_tracker);
             }
             input
         };
@@ -484,11 +482,9 @@ impl SynapseService {
         if include.diagnostics {
             self.populate_input_backend_diagnostics(&mut input);
         }
-        let clipboard_timeline_sample = if include.clipboard && input.clipboard_summary.is_none() {
-            populate_clipboard_summary(&mut input)
-        } else {
-            None
-        };
+        if include.clipboard && input.clipboard_summary.is_none() {
+            populate_clipboard_summary(&mut input);
+        }
         self.resolve_input_profile_and_hud(&mut input, include.hud);
         {
             let mut state = self.m1_state()?;
@@ -503,59 +499,7 @@ impl SynapseService {
         state.last_observed_foreground = Some(observation.foreground.clone());
         drop(state);
         self.persist_observation_for_mcp_session(&observation, "observe", mcp_session_id)?;
-        self.record_timeline_enrichments(
-            &observation,
-            clipboard_timeline_sample.as_ref(),
-            &fs_timeline_events,
-        )?;
         Ok(Json(observation))
-    }
-
-    fn record_timeline_enrichments(
-        &self,
-        observation: &synapse_core::Observation,
-        clipboard: Option<&ClipboardTimelineSample>,
-        fs_events: &[FsTimelineEvent],
-    ) -> Result<(), ErrorData> {
-        if clipboard.is_none() && fs_events.is_empty() {
-            return Ok(());
-        }
-        let recorder = self
-            .m3_state
-            .lock()
-            .map_err(|_error| {
-                mcp_error(
-                    error_codes::TOOL_INTERNAL_ERROR,
-                    "M3 service state lock poisoned while recording timeline enrichment",
-                )
-            })?
-            .activity_recorder
-            .clone();
-        if let Some(recorder) = recorder {
-            recorder.record_observation_enrichment(observation, clipboard, fs_events);
-        }
-        Ok(())
-    }
-
-    fn record_browser_navigation_timeline(&self, event: BrowserNavigationEvent) {
-        let recorder = match self.m3_state.lock() {
-            Ok(state) => state.activity_recorder.clone(),
-            Err(_error) => {
-                tracing::error!(
-                    code = "TIMELINE_BROWSER_NAV_M3_LOCK_POISONED",
-                    "M3 service state lock poisoned while recording MCP browser navigation"
-                );
-                return;
-            }
-        };
-        if let Some(recorder) = recorder {
-            let _ = recorder.record_browser_navigation(redact_browser_navigation_event(event));
-        } else {
-            tracing::error!(
-                code = "TIMELINE_BROWSER_NAV_RECORDER_MISSING",
-                "MCP browser navigation completed before the activity recorder was available"
-            );
-        }
     }
 
     #[tool(
@@ -2902,7 +2846,6 @@ impl SynapseService {
                     )
                 })?;
             self.cdp_navigate_tab_impl(
-                TOOL,
                 &session_id,
                 window_hwnd,
                 &cdp_target_id,
@@ -3027,7 +2970,6 @@ impl SynapseService {
         self.audit_action_started_with_details_for_session(TOOL, &request_details, &session_id)?;
         let result = self
             .cdp_navigate_tab_impl(
-                TOOL,
                 &session_id,
                 window_hwnd,
                 &cdp_target_id,
@@ -6923,31 +6865,6 @@ impl SynapseService {
             target_count_after = opened.target_count_after,
             "readback=chrome.tabs.query outcome=target_present"
         );
-        self.record_browser_navigation_timeline(BrowserNavigationEvent {
-            actor: TimelineActor::Agent {
-                session_id: session_id.to_owned(),
-            },
-            app: Some(process_name.to_owned()),
-            source: "cdp_open_tab".to_owned(),
-            event: "tool_call".to_owned(),
-            action: Some("open".to_owned()),
-            url: opened.url.clone(),
-            title: opened.title.clone(),
-            tab_id: Some(opened.tab_id),
-            chrome_window_id,
-            window_hwnd: Some(window_hwnd),
-            cdp_target_id: Some(cdp_target_id.clone()),
-            endpoint: Some(endpoint.clone()),
-            transport: Some("chrome_tabs_extension".to_owned()),
-            requested_url: Some(requested_url.to_owned()),
-            before_url: None,
-            before_title: None,
-            ready_state: None,
-            observed_at_unix_ms: None,
-            active: Some(false),
-            highlighted: None,
-            pinned: None,
-        });
         Ok(CdpOpenTabResponse {
             session_id: session_id.to_owned(),
             window_hwnd,
@@ -11217,31 +11134,6 @@ impl SynapseService {
             process_name = %process_name,
             "readback=Target.getTargets outcome=target_present"
         );
-        self.record_browser_navigation_timeline(BrowserNavigationEvent {
-            actor: TimelineActor::Agent {
-                session_id: session_id.to_owned(),
-            },
-            app: Some(process_name.to_owned()),
-            source: "cdp_open_tab".to_owned(),
-            event: "tool_call".to_owned(),
-            action: Some("open".to_owned()),
-            url: opened.target.url.clone(),
-            title: opened.target.title.clone(),
-            tab_id: None,
-            chrome_window_id: None,
-            window_hwnd: Some(window_hwnd),
-            cdp_target_id: Some(cdp_target_id.clone()),
-            endpoint: Some(endpoint.to_owned()),
-            transport: Some("raw_cdp".to_owned()),
-            requested_url: Some(requested_url.to_owned()),
-            before_url: None,
-            before_title: None,
-            ready_state: None,
-            observed_at_unix_ms: None,
-            active: Some(false),
-            highlighted: None,
-            pinned: None,
-        });
         Ok(CdpOpenTabResponse {
             session_id: session_id.to_owned(),
             window_hwnd,
@@ -11549,7 +11441,6 @@ impl SynapseService {
     #[cfg(windows)]
     async fn cdp_navigate_tab_impl(
         &self,
-        source_tool: &str,
         session_id: &str,
         window_hwnd: i64,
         cdp_target_id: &str,
@@ -11592,31 +11483,6 @@ impl SynapseService {
                 after_url = %navigated.after.url,
                 "readback=Page.getNavigationHistory+Runtime.evaluate outcome=target_navigated"
             );
-            self.record_browser_navigation_timeline(BrowserNavigationEvent {
-                actor: TimelineActor::Agent {
-                    session_id: session_id.to_owned(),
-                },
-                app: Some("chrome.exe".to_owned()),
-                source: source_tool.to_owned(),
-                event: "tool_call".to_owned(),
-                action: Some(navigated.action.clone()),
-                url: navigated.after.url.clone(),
-                title: navigated.after.title.clone(),
-                tab_id: None,
-                chrome_window_id: None,
-                window_hwnd: Some(window_hwnd),
-                cdp_target_id: Some(navigated.target_id.clone()),
-                endpoint: Some(endpoint.clone()),
-                transport: Some("raw_cdp".to_owned()),
-                requested_url: navigated.requested_url.clone(),
-                before_url: Some(navigated.before.url.clone()),
-                before_title: Some(navigated.before.title.clone()),
-                ready_state: Some(navigated.after.ready_state.clone()),
-                observed_at_unix_ms: None,
-                active: Some(false),
-                highlighted: None,
-                pinned: None,
-            });
             return Ok(redact_cdp_navigate_tab_response_urls(
                 CdpNavigateTabResponse {
                     session_id: session_id.to_owned(),
@@ -11699,31 +11565,6 @@ impl SynapseService {
             history_readback_source = %navigated.history_readback_source,
             "readback=chrome.tabs.get outcome=target_navigated"
         );
-        self.record_browser_navigation_timeline(BrowserNavigationEvent {
-            actor: TimelineActor::Agent {
-                session_id: session_id.to_owned(),
-            },
-            app: Some("chrome.exe".to_owned()),
-            source: source_tool.to_owned(),
-            event: "tool_call".to_owned(),
-            action: Some(navigated.action.clone()),
-            url: navigated.after_url.clone(),
-            title: navigated.after_title.clone(),
-            tab_id: Some(navigated.tab_id),
-            chrome_window_id: None,
-            window_hwnd: Some(window_hwnd),
-            cdp_target_id: Some(navigated.target_id.clone()),
-            endpoint: Some(endpoint.clone()),
-            transport: Some("chrome_tabs_extension".to_owned()),
-            requested_url: navigated.requested_url.clone(),
-            before_url: Some(navigated.before_url.clone()),
-            before_title: Some(navigated.before_title.clone()),
-            ready_state: Some(navigated.ready_state.clone()),
-            observed_at_unix_ms: None,
-            active: Some(false),
-            highlighted: None,
-            pinned: None,
-        });
         Ok(redact_cdp_navigate_tab_response_urls(
             CdpNavigateTabResponse {
                 session_id: session_id.to_owned(),
@@ -11912,7 +11753,6 @@ impl SynapseService {
     #[cfg(not(windows))]
     async fn cdp_navigate_tab_impl(
         &self,
-        _source_tool: &str,
         _session_id: &str,
         _window_hwnd: i64,
         _cdp_target_id: &str,
@@ -12295,13 +12135,6 @@ fn redact_browser_tab_entry_url(mut entry: BrowserTabEntry) -> BrowserTabEntry {
     entry.title = redact_title_for_public_url_readback(&url, entry.title);
     entry.url = redact_url_for_public_readback(&url);
     entry
-}
-
-fn redact_browser_navigation_event(mut event: BrowserNavigationEvent) -> BrowserNavigationEvent {
-    event.url = redact_url_for_public_readback(&event.url);
-    event.requested_url = redact_url_opt_for_public_readback(event.requested_url);
-    event.before_url = redact_url_opt_for_public_readback(event.before_url);
-    event
 }
 
 fn redact_cdp_navigate_tab_response_urls(

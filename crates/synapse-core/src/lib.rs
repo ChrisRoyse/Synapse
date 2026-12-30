@@ -1,10 +1,7 @@
 pub mod defaults;
-pub mod episodes;
 pub mod error_codes;
 pub mod filter;
-pub mod intent;
 pub mod retention;
-pub mod routines;
 pub mod types;
 pub mod win32_hwnd;
 
@@ -21,25 +18,22 @@ pub use types::{
     DEFAULT_HUD_CONFIDENCE_THRESHOLD, DataPredicate, DetectedEntity, Detection, DetectionBatch,
     DirectionEstimate, EVENT_FILTER_MAX_DEPTH, ElementId, ElementIdParseError, ElementIdParts,
     EntityId, Event, EventExtension, EventFilter, EventFilterValidationError, EventRef,
-    EventSource, EventSummary, FocusedElement, ForbiddenRawDataKind, ForegroundContext, FsEvent,
-    FsEventKind, GamepadController, GamepadReport, GenAiAttributes, GenAiOperationName, Health,
-    HudExtractor, HudField, HudFieldError, HudFieldSpec, HudParser, HudReading, HudReadings,
-    HudRegion, HudValue, HumanizeParams, InputBackendCapability, InputBackendDiagnostics, Key,
-    KeyCode, KeystrokeDynamics, KeystrokeNaturalParams, MODEL_PRICE_MAX_ID_CHARS,
-    MODEL_PRICE_VERSION, ModelPrice, MouseButton, MouseTarget, Observation,
-    ObservationCaptureConfig, ObservationCaptureTarget, ObservationDiagnostics,
-    ObservationElementsPage, OcrBackend, OcrConfidenceSource, OcrResult, OcrWord,
-    PERCEIVED_TEXT_UNTRUSTED_NOTICE, PROFILE_SCHEMA_VERSION, PadButton, PadId, PathPoint, PathSpec,
-    PerceptionMode, Point, Profile, ProfileBackends, ProfileCapture, ProfileCaptureTarget,
-    ProfileDetection, ProfileId, ProfileMatch, ProfileOcr, ProfileUseScope, RealityAudit,
-    RealityBaseline, RealityBaselineStatus, RealityDelta, RealityDeltaConflict,
-    RealityDeltaValidationError, RealityDriftItem, RealityDriftStatus, RealitySourceSurface,
-    RealityTargetKind, RealityTargetRef, Rect, RedactionPolicy, RedactionSummary, ReflexAimAxis,
-    ReflexButtonTarget, ReflexId, ReflexKind, ReflexLifetime, ReflexRegistration, ReflexState,
-    ReflexStatus, ReflexThen, SensorStatus, SessionId, Size, SourceRef, Stick, StoredAppContext,
-    StoredAuditContext, StoredBackendPolicy, StoredEvent, StoredObservation,
-    StoredProfileHistoryEntry, StoredRedaction, StoredReflexAudit, StoredReflexStep, StoredSession,
-    StrokeMotionModel, StrokeTiming, SubscriptionId, SubsystemHealth, SuspectedInjectionAnnotation,
+    EventSource, EventSummary, FocusedElement, ForegroundContext, FsEvent, FsEventKind,
+    GamepadController, GamepadReport, GenAiAttributes, GenAiOperationName, Health, HudExtractor,
+    HudField, HudFieldError, HudFieldSpec, HudParser, HudReading, HudReadings, HudRegion, HudValue,
+    HumanizeParams, InputBackendCapability, InputBackendDiagnostics, Key, KeyCode,
+    KeystrokeDynamics, KeystrokeNaturalParams, MODEL_PRICE_MAX_ID_CHARS, MODEL_PRICE_VERSION,
+    ModelPrice, MouseButton, MouseTarget, Observation, ObservationCaptureConfig,
+    ObservationCaptureTarget, ObservationDiagnostics, ObservationElementsPage, OcrBackend,
+    OcrConfidenceSource, OcrResult, OcrWord, PERCEIVED_TEXT_UNTRUSTED_NOTICE,
+    PROFILE_SCHEMA_VERSION, PadButton, PadId, PathPoint, PathSpec, PerceptionMode, Point, Profile,
+    ProfileBackends, ProfileCapture, ProfileCaptureTarget, ProfileDetection, ProfileId,
+    ProfileMatch, ProfileOcr, ProfileUseScope, Rect, ReflexAimAxis, ReflexButtonTarget, ReflexId,
+    ReflexKind, ReflexLifetime, ReflexRegistration, ReflexState, ReflexStatus, ReflexThen,
+    SensorStatus, SessionId, Size, Stick, StoredAppContext, StoredAuditContext,
+    StoredBackendPolicy, StoredEvent, StoredObservation, StoredProfileHistoryEntry,
+    StoredRedaction, StoredReflexAudit, StoredReflexStep, StoredSession, StrokeMotionModel,
+    StrokeTiming, SubscriptionId, SubsystemHealth, SuspectedInjectionAnnotation,
     SuspectedInjectionSpan, TranscriptModelUsage, TranscriptParseStatus, TranscriptRole,
     TranscriptSource, TranscriptToolCall, TranscriptUsage, Trigger, UiaPattern, VelocityProfile,
     WebPerceptionPath, WindowEdge, default_hud_confidence_threshold, element_id, entity_id,

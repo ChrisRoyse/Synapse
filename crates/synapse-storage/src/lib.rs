@@ -4,11 +4,9 @@ mod batch;
 pub mod cf;
 pub mod codecs;
 pub mod compaction;
-pub mod episodes;
 pub mod error;
 mod gc;
 mod pressure;
-pub mod routines;
 pub mod timeline;
 
 use std::collections::BTreeMap;

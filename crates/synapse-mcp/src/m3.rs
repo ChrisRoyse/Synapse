@@ -1,31 +1,18 @@
 pub(crate) mod a11y_events;
-pub mod activity_recorder;
 pub mod approvals;
-pub mod armed_routines;
 pub mod audio;
 pub mod audit_export;
 pub mod audit_retention;
-pub mod demo_recording;
-pub mod episodes;
-pub mod intent;
-pub mod intent_events;
-pub mod interaction_cadence;
 pub mod local_models;
 pub mod permissions;
-pub mod plan;
-pub mod plan_execution;
 pub mod profile;
 pub mod profile_authoring;
 pub mod profile_quality;
 pub mod profile_registry;
 pub mod reflex;
-pub mod routine_miner_job;
-pub mod routines;
 pub mod storage;
 pub mod subscribe;
-pub mod suggestions;
 pub mod timeline;
-pub mod timeline_control;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::{
@@ -46,10 +33,7 @@ use synapse_storage::{Db, GcTask, GcTaskReadback, PressureProbeReadback, Pressur
 use tokio_util::sync::CancellationToken;
 
 use self::a11y_events::A11yEventBridge;
-use self::activity_recorder::{ActivityRecorder, RecorderConfig};
-use self::demo_recording::DemoRecordControl;
 use self::permissions::{PermissionGrants, configured_grants_from_parts};
-use self::timeline_control::RecorderControl;
 use crate::http::sse::SseState;
 
 const DB_ENV: &str = "SYNAPSE_DB";
@@ -198,16 +182,9 @@ pub struct M3State {
     pub reflex_runtime: Option<Arc<Mutex<ReflexRuntime>>>,
     pub file_jsonl_tail_watchers: BTreeMap<String, reflex::FileJsonlTailWatcher>,
     pub a11y_event_bridge: Option<A11yEventBridge>,
-    pub activity_recorder: Option<Arc<ActivityRecorder>>,
-    pub recorder_control: Option<Arc<RecorderControl>>,
-    pub demo_record_control: Option<Arc<DemoRecordControl>>,
     pub audio_runtime: Option<Arc<AudioRuntime>>,
     pub audit_session: Option<AuditSessionState>,
     pub mcp_audit_sessions: BTreeMap<SessionId, AuditSessionState>,
-    /// Shared intent state machine (#855), advanced by both the periodic intent
-    /// detector and the `intent_detect_tick` tool so transitions have one
-    /// source of truth. Cheap `Arc` clone hands a handle to either driver.
-    pub intent_tracker: intent_events::SharedIntentTracker,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -344,27 +321,15 @@ impl M3State {
             reflex_runtime: None,
             file_jsonl_tail_watchers: BTreeMap::new(),
             a11y_event_bridge: None,
-            activity_recorder: None,
-            recorder_control: None,
-            demo_record_control: None,
             audio_runtime: None,
             audit_session: None,
             mcp_audit_sessions: BTreeMap::new(),
-            intent_tracker: intent_events::new_shared_tracker(),
         })
     }
 
     #[must_use]
     pub const fn scaffold_ready(&self) -> bool {
         !self.bind.is_empty()
-    }
-
-    /// Hands out a cheap `Arc` clone of the shared intent tracker (#855) so the
-    /// periodic detector and the `intent_detect_tick` tool advance one state
-    /// machine.
-    #[must_use]
-    pub fn intent_tracker(&self) -> intent_events::SharedIntentTracker {
-        Arc::clone(&self.intent_tracker)
     }
 
     pub fn ensure_profile_runtime(
@@ -536,105 +501,9 @@ impl M3State {
         if self.a11y_event_bridge.is_some() {
             return Ok(());
         }
-        let bridge = A11yEventBridge::start(event_bus, self.activity_recorder.clone())?;
+        let bridge = A11yEventBridge::start(event_bus)?;
         self.a11y_event_bridge = Some(bridge);
         Ok(())
-    }
-
-    /// Starts the always-on operator-activity recorder (#837) and the WinEvent
-    /// bridge that feeds it. Called eagerly at daemon startup, before any tool
-    /// call can lazily start a recorder-less bridge.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when storage cannot open, when the recorder cannot
-    /// probe its idle source or write its `session_start` row, when the
-    /// WinEvent bridge cannot start, or when a bridge already exists without
-    /// the recorder attached (a startup-ordering bug that would silently drop
-    /// every timeline row).
-    pub fn ensure_activity_recorder(&mut self, event_bus: EventBus) -> Result<()> {
-        if self.activity_recorder.is_some() {
-            return Ok(());
-        }
-        if self.a11y_event_bridge.is_some() {
-            bail!(
-                "a11y event bridge started before the activity recorder; \
-                 timeline rows would be silently dropped (startup-ordering bug)"
-            );
-        }
-        let db = self
-            .ensure_storage()
-            .context("open storage for the activity recorder")?;
-        let config = RecorderConfig::from_env()?;
-        let control = self
-            .ensure_recorder_control()
-            .context("hydrate recorder control state for the activity recorder")?;
-        let demo_control = self
-            .ensure_demo_record_control()
-            .context("hydrate demo record control state for the activity recorder")?;
-        // WinEvent subscription is the last fallible activation step. Complete
-        // it before spawning recorder tasks so a hook-start failure cannot
-        // force synchronous code to drop-and-detach live Tokio owners.
-        let prepared_bridge = A11yEventBridge::prepare()
-            .context("prepare WinEvent bridge for the activity recorder")?;
-        let recorder = Arc::new(ActivityRecorder::spawn(
-            db,
-            config,
-            control,
-            demo_control,
-            event_bus.clone(),
-        )?);
-        let bridge = A11yEventBridge::start_prepared(
-            prepared_bridge,
-            event_bus,
-            Some(Arc::clone(&recorder)),
-        );
-        self.activity_recorder = Some(Arc::clone(&recorder));
-        self.a11y_event_bridge = Some(bridge);
-        Ok(())
-    }
-
-    /// Hydrates (once) the shared pause/exclusion gate for the timeline
-    /// recorder and the `timeline_pause`/`timeline_resume`/
-    /// `timeline_exclusions` tools (#843). The persisted `CF_KV` control row
-    /// is the durable source of truth; this is its in-process cache.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when storage cannot open, when the env exclusion
-    /// baseline is malformed, or when the persisted control row is corrupt.
-    pub fn ensure_recorder_control(&mut self) -> Result<Arc<RecorderControl>> {
-        if let Some(control) = &self.recorder_control {
-            return Ok(Arc::clone(control));
-        }
-        let db = self
-            .ensure_storage()
-            .context("open storage for timeline recorder control state")?;
-        let control = Arc::new(RecorderControl::hydrate(&db)?);
-        self.recorder_control = Some(Arc::clone(&control));
-        Ok(control)
-    }
-
-    /// Hydrates the shared explicitly-armed demo recorder state (#844). The
-    /// persisted `CF_KV` row is the source of truth for whether a demo is
-    /// active; the activity recorder receives this handle so UIA events are
-    /// captured by the existing WinEvent bridge without installing another
-    /// process-global hook.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when storage cannot open or the persisted demo control
-    /// row is corrupt.
-    pub fn ensure_demo_record_control(&mut self) -> Result<Arc<DemoRecordControl>> {
-        if let Some(control) = &self.demo_record_control {
-            return Ok(Arc::clone(control));
-        }
-        let db = self
-            .ensure_storage()
-            .context("open storage for demo record control state")?;
-        let control = Arc::new(DemoRecordControl::hydrate(db)?);
-        self.demo_record_control = Some(Arc::clone(&control));
-        Ok(control)
     }
 
     pub fn ensure_audio_runtime(&mut self) -> std::result::Result<Arc<AudioRuntime>, AudioError> {
@@ -712,7 +581,7 @@ impl M3ToolStub {
 }
 
 #[must_use]
-pub const fn m3_tool_stubs() -> [M3ToolStub; 54] {
+pub const fn m3_tool_stubs() -> [M3ToolStub; 37] {
     [
         subscribe::subscribe(),
         subscribe::subscribe_cancel(),
@@ -727,7 +596,6 @@ pub const fn m3_tool_stubs() -> [M3ToolStub; 54] {
         profile_authoring::profile_authoring_inspect(),
         profile_authoring::profile_authoring_decide(),
         profile_authoring::profile_authoring_export(),
-        profile_authoring::routine_automate(),
         profile_quality::profile_quality_refresh(),
         profile_registry::profile_registry_query(),
         profile_registry::profile_registry_install(),
@@ -737,8 +605,6 @@ pub const fn m3_tool_stubs() -> [M3ToolStub; 54] {
         profile_registry::profile_registry_rollback(),
         profile_registry::audit_intelligence_query(),
         audit_export::audit_export_bundle(),
-        demo_recording::demo_record_start(),
-        demo_recording::demo_record_stop(),
         audio::audio_tail(),
         audio::audio_transcribe(),
         approvals::approval_request(),
@@ -753,21 +619,7 @@ pub const fn m3_tool_stubs() -> [M3ToolStub; 54] {
         storage::storage_put_probe_rows(),
         storage::storage_gc_once(),
         storage::storage_pressure_sample(),
-        timeline::timeline_search(),
         timeline::timeline_purge(),
-        episodes::episode_segment(),
-        episodes::episode_list(),
-        episodes::episode_get(),
-        routines::routine_mine(),
-        routines::routine_list(),
-        routines::routine_inspect(),
-        routines::routine_update(),
-        armed_routines::armed_routine_tick(),
-        timeline_control::timeline_pause(),
-        timeline_control::timeline_resume(),
-        timeline_control::timeline_exclusions(),
-        intent::intent_current(),
-        intent_events::intent_detect_tick(),
     ]
 }
 

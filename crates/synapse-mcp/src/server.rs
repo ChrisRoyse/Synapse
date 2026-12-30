@@ -20,7 +20,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use synapse_action::{ActionHandle, ActionStateSnapshot, RecordingBackend};
-use synapse_core::{Health, SubsystemHealth, error_codes, types::TimelineActor};
+use synapse_core::{Health, SubsystemHealth, error_codes};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -86,7 +86,6 @@ use crate::{
     },
     m3::{
         M3ServiceConfig, SharedM3State,
-        activity_recorder::BrowserNavigationEvent,
         approvals::{
             ApprovalDecideParams, ApprovalDecideResponse, ApprovalListParams, ApprovalListResponse,
             ApprovalRequestParams, ApprovalRequestResponse, ApprovalToastDelivery, decide_approval,
@@ -98,15 +97,6 @@ use crate::{
             populate_audio_summary, tail_audio, transcribe_audio,
         },
         audit_export::{AuditExportBundleParams, AuditExportBundleResponse, export_audit_bundle},
-        demo_recording::{
-            DemoRecordStartParams, DemoRecordStartResponse, DemoRecordStopParams,
-            DemoRecordStopResponse, start_demo_recording, stop_demo_recording,
-        },
-        episodes::{
-            EpisodeGetParams, EpisodeGetResponse, EpisodeListParams, EpisodeListResponse,
-            EpisodeSegmentParams, EpisodeSegmentResponse, get_episode, list_episodes,
-            segment_episodes,
-        },
         local_models::{
             LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
             LocalModelProbeResponse, LocalModelRegisterParams, LocalModelRegisterResponse,
@@ -124,10 +114,9 @@ use crate::{
             ProfileAuthoringExportParams, ProfileAuthoringExportResponse,
             ProfileAuthoringGenerateParams, ProfileAuthoringGenerateResponse,
             ProfileAuthoringInspectParams, ProfileAuthoringInspectResponse,
-            ProfileAuthoringListParams, ProfileAuthoringListResponse, RoutineAutomateParams,
-            RoutineAutomateResponse, decide_profile_authoring_candidate,
-            export_profile_authoring_candidate, generate_profile_authoring_candidate,
-            generate_routine_automation_candidate, inspect_profile_authoring_candidate,
+            ProfileAuthoringListParams, ProfileAuthoringListResponse,
+            decide_profile_authoring_candidate, export_profile_authoring_candidate,
+            generate_profile_authoring_candidate, inspect_profile_authoring_candidate,
             list_profile_authoring_candidates,
         },
         profile_quality::{
@@ -150,11 +139,6 @@ use crate::{
             cancel_file_jsonl_tail_watcher, cancel_reflex, history_reflexes,
             install_file_jsonl_tail_watcher, list_reflexes, register_reflex,
         },
-        routines::{
-            RoutineInspectParams, RoutineInspectResponse, RoutineListParams, RoutineListResponse,
-            RoutineMineParams, RoutineMineResponse, RoutineUpdateParams, RoutineUpdateResponse,
-            inspect_routine, list_routines, mine_and_store_routines, update_routine,
-        },
         shared_m3_state_from_config_with_shutdown_reason_and_sse_state, shared_m3_state_from_env,
         storage::{
             StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams,
@@ -166,15 +150,7 @@ use crate::{
             SubscribeCancelParams, SubscribeCancelResponse, SubscribeParams, SubscribeResponse,
             cancel_subscription, subscribe_to_events,
         },
-        timeline::{
-            TimelinePurgeParams, TimelinePurgeResponse, TimelineSearchParams,
-            TimelineSearchResponse, purge_timeline, search_timeline,
-        },
-        timeline_control::{
-            TimelineExclusionsParams, TimelineExclusionsResponse, TimelinePauseParams,
-            TimelinePauseResponse, TimelineResumeParams, TimelineResumeResponse, pause_timeline,
-            resume_timeline, update_timeline_exclusions,
-        },
+        timeline::{TimelinePurgeParams, TimelinePurgeResponse, purge_timeline},
     },
     m4::{
         ActComboParams, ActComboResponse, ActLaunchParams, ActLaunchResponse,
@@ -244,7 +220,6 @@ mod handler;
 mod health;
 mod injection_scan;
 pub(crate) use health::HealthParams;
-mod intent_tools;
 mod lease_tools;
 mod m1_tools;
 mod m2_tools;
@@ -256,22 +231,15 @@ pub(crate) mod operator_panic_boundary;
 mod param_hints;
 mod permission_gate;
 pub(crate) mod permission_policy;
-mod plan_tools;
-mod routine_assist_facades;
-mod routine_feedback;
-mod routine_labeling;
+mod privacy_facade;
 mod schema_sanitize;
 pub(crate) mod session_continuity;
 pub(crate) mod session_lifecycle;
 pub(crate) mod session_registry;
 mod session_tools;
-pub(crate) mod suggestions;
 pub(crate) mod target_claims;
 mod target_policy;
 pub(crate) mod terminal_capture;
-pub(crate) mod timeline_digest;
-mod timeline_facades;
-mod timeline_query;
 mod tool_profiles;
 pub(crate) mod url_redaction;
 mod workspace_blackboard;
@@ -631,63 +599,6 @@ pub struct SynapseService {
     terminated_sessions: session_lifecycle::SharedTerminatedSessions,
 }
 
-fn install_chrome_browser_navigation_sink(m3_state: &SharedM3State) {
-    // The process-global bridge callback must never become a hidden lifetime
-    // owner of the daemon DB. A failed startup or completed shutdown drops the
-    // last strong M3 owner; later bridge events observe that physical state
-    // instead of keeping RocksDB alive past the daemon locks.
-    let m3_state = Arc::downgrade(m3_state);
-    crate::chrome_debugger_bridge::set_browser_navigation_sink(Arc::new(move |event| {
-        let Some(m3_state) = m3_state.upgrade() else {
-            tracing::warn!(
-                code = "TIMELINE_BROWSER_NAV_SINK_OWNER_GONE",
-                "browser-navigation event arrived after the daemon M3 owner was released"
-            );
-            return;
-        };
-        let recorder = match m3_state.lock() {
-            Ok(state) => state.activity_recorder.clone(),
-            Err(_error) => {
-                tracing::error!(
-                    code = "TIMELINE_BROWSER_NAV_M3_LOCK_POISONED",
-                    "M3 service state lock poisoned while recording Chrome browser navigation"
-                );
-                return;
-            }
-        };
-        if let Some(recorder) = recorder {
-            let _ = recorder.record_browser_navigation(BrowserNavigationEvent {
-                actor: TimelineActor::Human,
-                app: Some("chrome.exe".to_owned()),
-                source: event.source,
-                event: event.event,
-                action: None,
-                url: event.url,
-                title: event.title,
-                tab_id: event.tab_id,
-                chrome_window_id: event.chrome_window_id,
-                window_hwnd: None,
-                cdp_target_id: event.cdp_target_id,
-                endpoint: event.endpoint,
-                transport: event.transport,
-                requested_url: None,
-                before_url: None,
-                before_title: None,
-                ready_state: event.ready_state,
-                observed_at_unix_ms: event.observed_at_unix_ms,
-                active: event.active,
-                highlighted: event.highlighted,
-                pinned: event.pinned,
-            });
-        } else {
-            tracing::error!(
-                code = "TIMELINE_BROWSER_NAV_RECORDER_MISSING",
-                "Chrome browser navigation event arrived before the activity recorder was available"
-            );
-        }
-    }));
-}
-
 impl SynapseService {
     #[must_use]
     pub fn new() -> Self {
@@ -699,7 +610,6 @@ impl SynapseService {
 
     pub fn try_new() -> anyhow::Result<Self> {
         let m3_state = shared_m3_state_from_env()?;
-        install_chrome_browser_navigation_sink(&m3_state);
         Ok(Self {
             started_at: Instant::now(),
             tool_router: Self::tool_router(),
@@ -737,7 +647,6 @@ impl SynapseService {
             Some(connection_closed_cancel.clone()),
             sse_state,
         )?;
-        install_chrome_browser_navigation_sink(&m3_state);
         Ok(Self {
             started_at: Instant::now(),
             tool_router: Self::tool_router(),
@@ -780,7 +689,6 @@ impl SynapseService {
             Some(connection_closed_cancel.clone()),
             sse_state,
         )?;
-        install_chrome_browser_navigation_sink(&m3_state);
         Ok(Self {
             started_at: Instant::now(),
             tool_router: Self::tool_router(),
@@ -1593,19 +1501,11 @@ impl SynapseService {
             + Self::agent_facade_tool_router()
             + Self::approval_facade_tool_router()
             + Self::audit_facade_tool_router()
-            + Self::timeline_facade_tool_router()
-            + Self::routine_assist_facade_tool_router()
+            + Self::privacy_facade_tool_router()
             + Self::operational_facade_tool_router()
             + Self::workspace_blackboard_tool_router()
             + Self::target_claim_tool_router()
             + Self::m3_tool_router()
-            + Self::intent_tool_router()
-            + Self::routine_labeling_tool_router()
-            + Self::routine_feedback_tool_router()
-            + Self::plan_tool_router()
-            + Self::suggestions_tool_router()
-            + Self::timeline_query_tool_router()
-            + Self::timeline_digest_tool_router()
             + Self::m4_tool_router()
             + Self::notify_tool_router()
             + Self::permission_gate_tool_router()

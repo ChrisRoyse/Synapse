@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rmcp::ErrorData;
 use sha2::{Digest as _, Sha256};
@@ -18,11 +18,9 @@ use synapse_core::{
 };
 use synapse_perception::ObservationInput;
 
-pub const TIMELINE_CLIPBOARD_ENV: &str = "SYNAPSE_TIMELINE_CLIPBOARD";
-pub const TIMELINE_FILE_ACTIVITY_ENV: &str = "SYNAPSE_TIMELINE_FILE_ACTIVITY";
+const FS_WATCH_ENABLED_ENV: &str = "SYNAPSE_TIMELINE_FILE_ACTIVITY";
 const FS_WATCH_ROOT_ENV: &str = "SYNAPSE_FS_WATCH_ROOT";
 const FS_WATCH_ROOTS_ENV: &str = "SYNAPSE_FS_WATCH_ROOTS";
-const MAX_CLIPBOARD_SNIPPET_CHARS: usize = 256;
 const MAX_FS_RECENT_EVENTS: usize = 32;
 #[cfg(windows)]
 const CHROMIUM_RENDERER_UIA_SUPPLEMENT_MAX_NODES: usize = 160;
@@ -124,52 +122,22 @@ pub fn synthetic_notepad_input() -> ObservationInput {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClipboardTimelineSample {
-    pub formats: Vec<String>,
-    pub text_len: u32,
-    pub snippet: String,
-    pub text_sha256: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FsTimelineEvent {
-    pub at: DateTime<Utc>,
-    pub path: String,
-    pub kind: FsEventKind,
-    pub size_bytes: Option<u64>,
-}
-
-pub fn timeline_clipboard_enabled() -> bool {
-    env_bool_default_true(TIMELINE_CLIPBOARD_ENV)
-}
-
-pub fn timeline_file_activity_enabled() -> bool {
-    env_bool_default_true(TIMELINE_FILE_ACTIVITY_ENV)
-}
-
-pub fn populate_clipboard_summary(input: &mut ObservationInput) -> Option<ClipboardTimelineSample> {
+pub fn populate_clipboard_summary(input: &mut ObservationInput) {
     let started = Instant::now();
-    let (summary, sample) = match read_clipboard_text(ClipboardFormat::Unicode) {
-        Ok(text) => (
-            clipboard_summary_from_text(&text),
-            clipboard_timeline_sample_from_text(&text),
-        ),
+    let summary = match read_clipboard_text(ClipboardFormat::Unicode) {
+        Ok(text) => clipboard_summary_from_text(&text),
         Err(error) => {
             tracing::debug!(
                 code = "OBSERVE_CLIPBOARD_READ_FAILED",
                 error = %error,
                 "clipboard summary read failed"
             );
-            (
-                ClipboardSummary {
-                    formats: Vec::new(),
-                    text_len: None,
-                    text_excerpt: None,
-                    redacted: true,
-                },
-                None,
-            )
+            ClipboardSummary {
+                formats: Vec::new(),
+                text_len: None,
+                text_excerpt: None,
+                redacted: true,
+            }
         }
     };
     input.sensor_latency_ms.insert(
@@ -177,7 +145,6 @@ pub fn populate_clipboard_summary(input: &mut ObservationInput) -> Option<Clipbo
         started.elapsed().as_secs_f32() * 1000.0,
     );
     input.clipboard_summary = Some(summary);
-    sample
 }
 
 fn clipboard_summary_from_text(text: &str) -> ClipboardSummary {
@@ -197,34 +164,20 @@ fn clipboard_summary_from_text(text: &str) -> ClipboardSummary {
     }
 }
 
-fn clipboard_timeline_sample_from_text(text: &str) -> Option<ClipboardTimelineSample> {
-    if !timeline_clipboard_enabled() || text.is_empty() {
-        return None;
-    }
-    let text_len = len_to_u32(text.chars().count());
-    let snippet: String = text.chars().take(MAX_CLIPBOARD_SNIPPET_CHARS).collect();
-    Some(ClipboardTimelineSample {
-        formats: vec!["text/plain".to_owned(), "text/unicode".to_owned()],
-        text_len,
-        snippet,
-        text_sha256: sha256_hex(text.as_bytes()),
-    })
-}
-
-fn env_bool_default_true(name: &str) -> bool {
-    let Some(value) = std::env::var_os(name) else {
+/// Operator opt-out for the `observe` file-change watcher. Unset means on.
+fn fs_watch_enabled() -> bool {
+    let Some(value) = std::env::var_os(FS_WATCH_ENABLED_ENV) else {
         return true;
     };
-    let value = value.to_string_lossy();
-    match value.trim().to_ascii_lowercase().as_str() {
+    match value.to_string_lossy().trim().to_ascii_lowercase().as_str() {
         "" | "1" | "true" | "yes" | "on" => true,
         "0" | "false" | "no" | "off" => false,
         other => {
             tracing::warn!(
-                code = "TIMELINE_CONFIG_INVALID_BOOL",
-                env = name,
+                code = "OBSERVE_FS_WATCH_CONFIG_INVALID_BOOL",
+                env = FS_WATCH_ENABLED_ENV,
                 value = other,
-                "timeline enrichment env flag is invalid; disabling that feed"
+                "file-change watcher env flag is invalid; disabling the watcher"
             );
             false
         }
@@ -270,7 +223,7 @@ impl fmt::Debug for FsRecentTracker {
 impl FsRecentTracker {
     #[must_use]
     pub fn from_env() -> Self {
-        if !timeline_file_activity_enabled() {
+        if !fs_watch_enabled() {
             return Self::disabled(None);
         }
         let roots = fs_watch_roots_from_env();
@@ -339,17 +292,13 @@ impl FsRecentTracker {
         }
     }
 
-    pub fn populate(&self, input: &mut ObservationInput) -> Vec<FsTimelineEvent> {
+    pub fn populate(&self, input: &mut ObservationInput) {
         let started = Instant::now();
         let events = self.drain_events();
         input
             .sensor_latency_ms
             .insert("fs".to_owned(), started.elapsed().as_secs_f32() * 1000.0);
-        input.fs_recent = events
-            .iter()
-            .map(|event| event.observation.clone())
-            .collect();
-        events.into_iter().map(|event| event.timeline).collect()
+        input.fs_recent = events.into_iter().map(|event| event.observation).collect();
     }
 
     fn drain_events(&self) -> Vec<FsObservedEvent> {
@@ -375,17 +324,15 @@ impl FsRecentTracker {
     }
 }
 
-pub fn populate_fs_recent(
-    input: &mut ObservationInput,
-    tracker: &FsRecentTracker,
-) -> Vec<FsTimelineEvent> {
-    tracker.populate(input)
+pub fn populate_fs_recent(input: &mut ObservationInput, tracker: &FsRecentTracker) {
+    tracker.populate(input);
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FsObservedEvent {
     observation: FsEvent,
-    timeline: FsTimelineEvent,
+    /// Unredacted path, used only to merge events for the same file.
+    full_path: String,
 }
 
 fn fs_events_from_notify(roots: &[PathBuf], event: &notify::Event) -> Vec<FsObservedEvent> {
@@ -399,7 +346,7 @@ fn fs_events_from_notify(roots: &[PathBuf], event: &notify::Event) -> Vec<FsObse
         .filter_map(|path| {
             let root = event_root_for_path(roots, path)?;
             let full_path = fs_event_full_path(path);
-            let full_path_text = fs_timeline_path_text(&full_path);
+            let full_path_text = fs_path_text(&full_path);
             let size_bytes = fs_event_size(&full_path, kind);
             Some(FsObservedEvent {
                 observation: FsEvent {
@@ -408,12 +355,7 @@ fn fs_events_from_notify(roots: &[PathBuf], event: &notify::Event) -> Vec<FsObse
                     kind,
                     size_bytes,
                 },
-                timeline: FsTimelineEvent {
-                    at,
-                    path: full_path_text,
-                    kind,
-                    size_bytes,
-                },
+                full_path: full_path_text,
             })
         })
         .collect()
@@ -423,16 +365,13 @@ fn coalesce_fs_observed_events(events: Vec<FsObservedEvent>) -> Vec<FsObservedEv
     let mut by_path = BTreeMap::<String, FsObservedEvent>::new();
     for event in events {
         by_path
-            .entry(event.timeline.path.clone())
+            .entry(event.full_path.clone())
             .and_modify(|existing| {
                 existing.observation.at = event.observation.at;
-                existing.timeline.at = event.timeline.at;
-                let kind = coalesced_fs_kind(existing.timeline.kind, event.timeline.kind);
+                let kind = coalesced_fs_kind(existing.observation.kind, event.observation.kind);
                 existing.observation.kind = kind;
-                existing.timeline.kind = kind;
-                if event.timeline.size_bytes.is_some() || kind == FsEventKind::Deleted {
+                if event.observation.size_bytes.is_some() || kind == FsEventKind::Deleted {
                     existing.observation.size_bytes = event.observation.size_bytes;
-                    existing.timeline.size_bytes = event.timeline.size_bytes;
                 }
             })
             .or_insert(event);
@@ -478,7 +417,7 @@ fn fs_event_full_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_error| path.to_path_buf())
 }
 
-fn fs_timeline_path_text(path: &Path) -> String {
+fn fs_path_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }

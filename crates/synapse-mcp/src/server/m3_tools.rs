@@ -7,48 +7,37 @@ use super::{
     ApprovalRequestParams, ApprovalRequestResponse, ApprovalToastDelivery, AudioTailParams,
     AudioTailResponse, AudioTranscribeParams, AudioTranscribeResponse, AuditExportBundleParams,
     AuditExportBundleResponse, AuditIntelligenceQueryParams, AuditIntelligenceQueryResponse,
-    DemoRecordStartParams, DemoRecordStartResponse, DemoRecordStopParams, DemoRecordStopResponse,
-    EpisodeGetParams, EpisodeGetResponse, EpisodeListParams, EpisodeListResponse,
-    EpisodeSegmentParams, EpisodeSegmentResponse, ErrorData, Json, LocalModelListParams,
-    LocalModelListResponse, LocalModelProbeParams, LocalModelProbeResponse,
-    LocalModelRegisterParams, LocalModelRegisterResponse, LocalModelRemoveParams,
-    LocalModelRemoveResponse, LocalModelUpdateParams, LocalModelUpdateResponse, Parameters,
-    ProfileActivateParams, ProfileActivateResponse, ProfileAuthoringDecideParams,
-    ProfileAuthoringDecideResponse, ProfileAuthoringExportParams, ProfileAuthoringExportResponse,
-    ProfileAuthoringGenerateParams, ProfileAuthoringGenerateResponse,
-    ProfileAuthoringInspectParams, ProfileAuthoringInspectResponse, ProfileAuthoringListParams,
-    ProfileAuthoringListResponse, ProfileListParams, ProfileListResponse,
-    ProfileQualityRefreshParams, ProfileQualityRefreshResponse, ProfileRegistryDisableParams,
-    ProfileRegistryDisableResponse, ProfileRegistryExportParams, ProfileRegistryExportResponse,
-    ProfileRegistryImportParams, ProfileRegistryImportResponse, ProfileRegistryInstallParams,
-    ProfileRegistryInstallResponse, ProfileRegistryQueryParams, ProfileRegistryQueryResponse,
-    ProfileRegistryRollbackParams, ProfileRegistryRollbackResponse, ReflexCancelParams,
-    ReflexCancelResponse, ReflexHistoryParams, ReflexHistoryResponse, ReflexListParams,
-    ReflexListResponse, ReflexRegisterParams, ReflexRegisterResponse, RoutineAutomateParams,
-    RoutineAutomateResponse, RoutineInspectParams, RoutineInspectResponse, RoutineListParams,
-    RoutineListResponse, RoutineMineParams, RoutineMineResponse, RoutineUpdateParams,
-    RoutineUpdateResponse, StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams,
+    ErrorData, Json, LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
+    LocalModelProbeResponse, LocalModelRegisterParams, LocalModelRegisterResponse,
+    LocalModelRemoveParams, LocalModelRemoveResponse, LocalModelUpdateParams,
+    LocalModelUpdateResponse, Parameters, ProfileActivateParams, ProfileActivateResponse,
+    ProfileAuthoringDecideParams, ProfileAuthoringDecideResponse, ProfileAuthoringExportParams,
+    ProfileAuthoringExportResponse, ProfileAuthoringGenerateParams,
+    ProfileAuthoringGenerateResponse, ProfileAuthoringInspectParams,
+    ProfileAuthoringInspectResponse, ProfileAuthoringListParams, ProfileAuthoringListResponse,
+    ProfileListParams, ProfileListResponse, ProfileQualityRefreshParams,
+    ProfileQualityRefreshResponse, ProfileRegistryDisableParams, ProfileRegistryDisableResponse,
+    ProfileRegistryExportParams, ProfileRegistryExportResponse, ProfileRegistryImportParams,
+    ProfileRegistryImportResponse, ProfileRegistryInstallParams, ProfileRegistryInstallResponse,
+    ProfileRegistryQueryParams, ProfileRegistryQueryResponse, ProfileRegistryRollbackParams,
+    ProfileRegistryRollbackResponse, ReflexCancelParams, ReflexCancelResponse, ReflexHistoryParams,
+    ReflexHistoryResponse, ReflexListParams, ReflexListResponse, ReflexRegisterParams,
+    ReflexRegisterResponse, StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams,
     StorageInspectResponse, StoragePressureSampleParams, StoragePressureSampleResponse,
     StoragePutProbeRowsParams, StoragePutProbeRowsResponse, SubscribeCancelParams,
     SubscribeCancelResponse, SubscribeParams, SubscribeResponse, SynapseService,
-    TimelineExclusionsParams, TimelineExclusionsResponse, TimelinePauseParams,
-    TimelinePauseResponse, TimelinePurgeParams, TimelinePurgeResponse, TimelineResumeParams,
-    TimelineResumeResponse, TimelineSearchParams, TimelineSearchResponse,
-    apply_storage_pressure_sample, cancel_file_jsonl_tail_watcher, cancel_reflex,
-    cancel_subscription, decide_approval, decide_profile_authoring_candidate,
-    disable_registry_profile, export_audit_bundle, export_profile_authoring_candidate,
-    export_registry, generate_profile_authoring_candidate, generate_routine_automation_candidate,
-    get_episode, history_reflexes, import_registry, inspect_profile_authoring_candidate,
-    inspect_routine, inspect_storage, install_file_jsonl_tail_watcher, install_registry_package,
-    list_approvals, list_episodes, list_local_models, list_profile_authoring_candidates,
-    list_profiles, list_reflexes, list_routines, mine_and_store_routines, pause_timeline,
-    prepare_activation_links, probe_local_model, purge_timeline, put_probe_rows,
-    query_audit_intelligence, query_registry, refresh_profile_quality, register_local_model,
-    register_reflex, remove_local_model, request_approval, resume_timeline,
-    rollback_registry_profile, run_storage_gc_once, search_timeline, segment_episodes,
-    start_demo_recording, stop_demo_recording, subscribe_to_events, tail_audio, tool, tool_router,
-    transcribe_audio, update_approval_toast_state, update_local_model, update_routine,
-    update_timeline_exclusions,
+    TimelinePurgeParams, TimelinePurgeResponse, apply_storage_pressure_sample,
+    cancel_file_jsonl_tail_watcher, cancel_reflex, cancel_subscription, decide_approval,
+    decide_profile_authoring_candidate, disable_registry_profile, export_audit_bundle,
+    export_profile_authoring_candidate, export_registry, generate_profile_authoring_candidate,
+    history_reflexes, import_registry, inspect_profile_authoring_candidate, inspect_storage,
+    install_file_jsonl_tail_watcher, install_registry_package, list_approvals, list_local_models,
+    list_profile_authoring_candidates, list_profiles, list_reflexes, prepare_activation_links,
+    probe_local_model, purge_timeline, put_probe_rows, query_audit_intelligence, query_registry,
+    refresh_profile_quality, register_local_model, register_reflex, remove_local_model,
+    request_approval, rollback_registry_profile, run_storage_gc_once, subscribe_to_events,
+    tail_audio, tool, tool_router, transcribe_audio, update_approval_toast_state,
+    update_local_model,
 };
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::{Value, json};
@@ -382,33 +371,6 @@ impl SynapseService {
         generate_profile_authoring_candidate(&profile_runtime, &reflex_runtime, &params.0).map(Json)
     }
 
-    #[tool(
-        description = "Promote one mined routine into a reviewable profile-authoring automation candidate (#861). Loads the mined routine, compiles/stores its setup plan, writes a normal profile_authoring candidate whose patch describes the full agent task including judgment-required steps, and writes routine_automation/v1/<routine_id> status so routine_inspect shows candidate/installed/rejected state. Use profile_authoring_inspect/decide/export for review and installation."
-    )]
-    pub async fn routine_automate(
-        &self,
-        params: Parameters<RoutineAutomateParams>,
-    ) -> Result<Json<RoutineAutomateResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "routine_automate",
-            routine_id = %params.0.routine_id,
-            profile_id = ?params.0.profile_id,
-            candidate_id = ?params.0.candidate_id,
-            store_plan = params.0.store_plan,
-            "tool.invocation kind=routine_automate"
-        );
-        self.require_m3_permissions(
-            "routine_automate",
-            &crate::m3::profile_authoring::required_permissions_routine_automate(&params.0),
-        )?;
-        let profile_runtime = self.profile_runtime()?;
-        let reflex_runtime = self.reflex_runtime()?;
-        let db = self.m3_storage()?;
-        generate_routine_automation_candidate(&profile_runtime, &reflex_runtime, &db, &params.0)
-            .map(Json)
-    }
-
     #[tool(description = "List local profile authoring candidates")]
     pub async fn profile_authoring_list(
         &self,
@@ -467,9 +429,7 @@ impl SynapseService {
         )?;
         let profile_runtime = self.profile_runtime()?;
         let reflex_runtime = self.reflex_runtime()?;
-        let db = self.m3_storage()?;
-        decide_profile_authoring_candidate(&profile_runtime, &reflex_runtime, &db, &params.0)
-            .map(Json)
+        decide_profile_authoring_candidate(&profile_runtime, &reflex_runtime, &params.0).map(Json)
     }
 
     #[tool(description = "Export a local profile authoring candidate bundle")]
@@ -684,159 +644,6 @@ impl SynapseService {
         )?;
         let reflex_runtime = self.reflex_runtime()?;
         export_audit_bundle(&reflex_runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Arm an explicit high-fidelity UIA demonstration recording for profile authoring. While active, the existing WinEvent bridge writes TimelineKind::DemoMarker rows for focus/value/name/selection/menu/alert events; demo_record_stop exports a replay JSONL bundle consumable by profile_authoring_generate."
-    )]
-    pub async fn demo_record_start(
-        &self,
-        params: Parameters<DemoRecordStartParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<DemoRecordStartResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "demo_record_start",
-            profile_id = %params.0.profile_id,
-            duration_ms = params.0.duration_ms,
-            path = ?params.0.path,
-            "tool.invocation kind=demo_record_start"
-        );
-        self.require_m3_permissions(
-            "demo_record_start",
-            &crate::m3::demo_recording::required_permissions_start(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let params = params.0;
-        let command_payload = json!({
-            "profile_id": &params.profile_id,
-            "duration_ms": params.duration_ms,
-            "path": &params.path,
-            "label": &params.label,
-        });
-        let command_before = json!({
-            "source_of_truth": "CF_KV timeline/demo-record/v1 plus CF_TIMELINE DemoMarker rows",
-            "by_session": &by_session,
-        });
-        self.command_audit_intent(super::command_audit::CommandAuditInput::mcp(
-            "demo_record_start",
-            "demo_record_start",
-            Some(by_session.clone()),
-            Some(by_session.clone()),
-            command_payload.clone(),
-            command_before.clone(),
-            Value::Null,
-            "pending",
-        ))?;
-        let result = start_demo_recording(&self.m3_state, &params, &by_session);
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "demo_record_start",
-                    "demo_record_start",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/demo-record/v1 plus CF_TIMELINE DemoMarker rows",
-                        "response": response,
-                    }),
-                    "ok",
-                ),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "demo_record_start",
-                    "demo_record_start",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/demo-record/v1 plus CF_TIMELINE DemoMarker rows",
-                    }),
-                    "error",
-                )
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        result.map(Json)
-    }
-
-    #[tool(
-        description = "Stop the active explicit UIA demonstration recording and export its DemoMarker rows to replay JSONL. The returned replay_path can be passed directly to profile_authoring_generate for the same profile_id."
-    )]
-    pub async fn demo_record_stop(
-        &self,
-        params: Parameters<DemoRecordStopParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<DemoRecordStopResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "demo_record_stop",
-            demo_id = ?params.0.demo_id,
-            "tool.invocation kind=demo_record_stop"
-        );
-        self.require_m3_permissions(
-            "demo_record_stop",
-            &crate::m3::demo_recording::required_permissions_stop(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let params = params.0;
-        let command_payload = json!({
-            "demo_id": &params.demo_id,
-        });
-        let command_before = json!({
-            "source_of_truth": "CF_KV timeline/demo-record/v1, CF_TIMELINE DemoMarker rows, and replay JSONL file",
-            "by_session": &by_session,
-        });
-        self.command_audit_intent(super::command_audit::CommandAuditInput::mcp(
-            "demo_record_stop",
-            "demo_record_stop",
-            Some(by_session.clone()),
-            Some(by_session.clone()),
-            command_payload.clone(),
-            command_before.clone(),
-            Value::Null,
-            "pending",
-        ))?;
-        let result = stop_demo_recording(&self.m3_state, &params, &by_session);
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "demo_record_stop",
-                    "demo_record_stop",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/demo-record/v1, CF_TIMELINE DemoMarker rows, and replay JSONL file",
-                        "response": response,
-                    }),
-                    "ok",
-                ),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "demo_record_stop",
-                    "demo_record_stop",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/demo-record/v1, CF_TIMELINE DemoMarker rows, and replay JSONL file",
-                    }),
-                    "error",
-                )
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        result.map(Json)
     }
 
     #[tool(description = "Return the latest loopback audio tail as PCM s16le bytes")]
@@ -1546,248 +1353,6 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "Search the operator activity timeline (CF_TIMELINE) by time range, app, kind, actor, and case-insensitive text over titles/paths/URLs; pages via cursor"
-    )]
-    pub async fn timeline_search(
-        &self,
-        params: Parameters<TimelineSearchParams>,
-    ) -> Result<Json<TimelineSearchResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "timeline_search",
-            start_ts_ns = params.0.start_ts_ns,
-            end_ts_ns = params.0.end_ts_ns,
-            has_text = params.0.text.is_some(),
-            limit = params.0.limit,
-            has_cursor = params.0.cursor.is_some(),
-            "tool.invocation kind=timeline_search"
-        );
-        self.require_m3_permissions(
-            "timeline_search",
-            &crate::m3::timeline::required_permissions(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        search_timeline(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Pause the operator activity timeline recorder: zero new rows across all feeds until timeline_resume. State survives daemon restart; optional duration_ms arms an auto-resume deadline"
-    )]
-    pub async fn timeline_pause(
-        &self,
-        params: Parameters<TimelinePauseParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<TimelinePauseResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "timeline_pause",
-            duration_ms = params.0.duration_ms,
-            "tool.invocation kind=timeline_pause"
-        );
-        self.require_m3_permissions(
-            "timeline_pause",
-            &crate::m3::timeline_control::required_permissions_pause(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let params = params.0;
-        let command_payload = json!({ "duration_ms": params.duration_ms });
-        let command_before = json!({
-            "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-        });
-        self.command_audit_intent(super::command_audit::CommandAuditInput::mcp(
-            "timeline_pause",
-            "pause",
-            Some(by_session.clone()),
-            Some(by_session.clone()),
-            command_payload.clone(),
-            command_before.clone(),
-            Value::Null,
-            "pending",
-        ))?;
-        let result = pause_timeline(&self.m3_state, &params, &by_session);
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_pause",
-                    "pause",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-                        "response": response,
-                    }),
-                    "ok",
-                ),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_pause",
-                    "pause",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-                    }),
-                    "error",
-                )
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        result.map(Json)
-    }
-
-    #[tool(
-        description = "Resume the operator activity timeline recorder after timeline_pause; writes and verifies a session_start boundary row"
-    )]
-    pub async fn timeline_resume(
-        &self,
-        params: Parameters<TimelineResumeParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<TimelineResumeResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "timeline_resume",
-            "tool.invocation kind=timeline_resume"
-        );
-        self.require_m3_permissions(
-            "timeline_resume",
-            &crate::m3::timeline_control::required_permissions_resume(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let params = params.0;
-        let command_payload = json!({});
-        let command_before = json!({
-            "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-        });
-        self.command_audit_intent(super::command_audit::CommandAuditInput::mcp(
-            "timeline_resume",
-            "resume",
-            Some(by_session.clone()),
-            Some(by_session.clone()),
-            command_payload.clone(),
-            command_before.clone(),
-            Value::Null,
-            "pending",
-        ))?;
-        let result = resume_timeline(&self.m3_state, &params, &by_session);
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_resume",
-                    "resume",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-                        "response": response,
-                    }),
-                    "ok",
-                ),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_resume",
-                    "resume",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV timeline/control/v1 plus CF_TIMELINE boundary rows",
-                    }),
-                    "error",
-                )
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        result.map(Json)
-    }
-
-    #[tool(
-        description = "List or mutate the timeline recorder's per-process exclusion list; excluded executables (e.g. keepass.exe) never produce timeline rows. Env baseline (SYNAPSE_TIMELINE_EXCLUDE) is immutable at runtime"
-    )]
-    pub async fn timeline_exclusions(
-        &self,
-        params: Parameters<TimelineExclusionsParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<TimelineExclusionsResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "timeline_exclusions",
-            add_count = params.0.add.as_deref().unwrap_or_default().len(),
-            remove_count = params.0.remove.as_deref().unwrap_or_default().len(),
-            "tool.invocation kind=timeline_exclusions"
-        );
-        self.require_m3_permissions(
-            "timeline_exclusions",
-            &crate::m3::timeline_control::required_permissions_exclusions(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let params = params.0;
-        let command_payload = json!({
-            "add": &params.add,
-            "remove": &params.remove,
-        });
-        let command_before = json!({
-            "source_of_truth": "timeline control runtime exclusion set plus CF_KV timeline control rows",
-            "by_session": &by_session,
-        });
-        self.command_audit_intent(super::command_audit::CommandAuditInput::mcp(
-            "timeline_exclusions",
-            "timeline_exclusions",
-            Some(by_session.clone()),
-            Some(by_session.clone()),
-            command_payload.clone(),
-            command_before.clone(),
-            Value::Null,
-            "pending",
-        ))?;
-        let result = update_timeline_exclusions(&self.m3_state, &params, &by_session);
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_exclusions",
-                    "timeline_exclusions",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "timeline control runtime exclusion set plus CF_KV timeline control rows",
-                        "response": response,
-                    }),
-                    "ok",
-                ),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "timeline_exclusions",
-                    "timeline_exclusions",
-                    Some(by_session.clone()),
-                    Some(by_session),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "timeline control runtime exclusion set plus CF_KV timeline control rows",
-                    }),
-                    "error",
-                )
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        result.map(Json)
-    }
-
-    #[tool(
         description = "Hard-delete operator timeline rows matching the filters (same semantics as timeline_search) and write a counts-only audit row. Requires at least one filter or all=true; supports dry_run; purge audit rows are only deleted when kinds explicitly includes \"purge\""
     )]
     pub async fn timeline_purge(
@@ -1872,181 +1437,6 @@ impl SynapseService {
             )?,
         };
         result.map(Json)
-    }
-
-    #[tool(
-        description = "Segment the operator activity timeline (CF_TIMELINE) into derived episodes (CF_EPISODES): contiguous spans of focused work with app, document, duration, and interaction summary. Deterministic and re-runnable; the range snaps outward to whole local days and each day is replaced atomically, so re-segmentation is idempotent"
-    )]
-    pub async fn episode_segment(
-        &self,
-        params: Parameters<EpisodeSegmentParams>,
-    ) -> Result<Json<EpisodeSegmentResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "episode_segment",
-            start_ts_ns = params.0.start_ts_ns,
-            end_ts_ns = params.0.end_ts_ns,
-            include_agent_activity = params.0.include_agent_activity,
-            dry_run = params.0.dry_run,
-            "tool.invocation kind=episode_segment"
-        );
-        self.require_m3_permissions(
-            "episode_segment",
-            &crate::m3::episodes::required_permissions(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        segment_episodes(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "List derived episodes (CF_EPISODES) overlapping a time range, ordered chronologically with stable ids, durations, app/document identity, and interaction summaries; filters by app, actor, and minimum duration; pages via cursor. Run episode_segment first to materialize episodes"
-    )]
-    pub async fn episode_list(
-        &self,
-        params: Parameters<EpisodeListParams>,
-    ) -> Result<Json<EpisodeListResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "episode_list",
-            start_ts_ns = params.0.start_ts_ns,
-            end_ts_ns = params.0.end_ts_ns,
-            apps_count = params.0.apps.as_deref().unwrap_or_default().len(),
-            actor = ?params.0.actor,
-            min_duration_ms = params.0.min_duration_ms,
-            limit = params.0.limit,
-            has_cursor = params.0.cursor.is_some(),
-            "tool.invocation kind=episode_list"
-        );
-        self.require_m3_permissions(
-            "episode_list",
-            &crate::m3::episodes::required_permissions_list(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        list_episodes(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Fetch one derived episode by its stable id, with the underlying CF_TIMELINE evidence row references inside its span (paged via refs_cursor). Optional start_ts_ns seeks the id lookup; refs include the closing boundary row and agent rows"
-    )]
-    pub async fn episode_get(
-        &self,
-        params: Parameters<EpisodeGetParams>,
-    ) -> Result<Json<EpisodeGetResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "episode_get",
-            episode_id = %params.0.episode_id,
-            start_ts_ns = params.0.start_ts_ns,
-            refs_limit = params.0.refs_limit,
-            has_refs_cursor = params.0.refs_cursor.is_some(),
-            "tool.invocation kind=episode_get"
-        );
-        self.require_m3_permissions(
-            "episode_get",
-            &crate::m3::episodes::required_permissions_get(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        get_episode(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Mine recurring routines from derived episodes (CF_EPISODES) into CF_ROUTINES: frequent episode-identity sequences with temporally regular schedules (circular time-of-day clustering, day-of-week classification) and honest Wilson-lower-bound confidence. Deterministic and re-runnable; each run replaces the routine store atomically. Run episode_segment first to materialize episodes"
-    )]
-    pub async fn routine_mine(
-        &self,
-        params: Parameters<RoutineMineParams>,
-    ) -> Result<Json<RoutineMineResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "routine_mine",
-            start_ts_ns = params.0.start_ts_ns,
-            end_ts_ns = params.0.end_ts_ns,
-            min_support_days = params.0.min_support_days,
-            max_pattern_len = params.0.max_pattern_len,
-            include_agent_activity = params.0.include_agent_activity,
-            dry_run = params.0.dry_run,
-            "tool.invocation kind=routine_mine"
-        );
-        self.require_m3_permissions(
-            "routine_mine",
-            &crate::m3::routines::required_permissions(&params.0),
-        )?;
-        let db = self.m3_storage()?;
-        mine_and_store_routines(&db, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "List mined routines (CF_ROUTINES) joined with their operator lifecycle state (CF_ROUTINE_STATE) and hygiene taint ledger status: candidate/confirmed/disabled/archived, labels, confidence, schedule, tainted flag, and taint provenance when a hygiene/taint/v1 routine row exists. Filters by lifecycle, minimum confidence, app, and granularity; include_unmined also lists lifecycle rows whose routine the last mine no longer derived. Run routine_mine first to materialize routines"
-    )]
-    pub async fn routine_list(
-        &self,
-        params: Parameters<RoutineListParams>,
-    ) -> Result<Json<RoutineListResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "routine_list",
-            lifecycle = ?params.0.lifecycle,
-            min_confidence = params.0.min_confidence,
-            app = params.0.app.as_deref(),
-            granularity = ?params.0.granularity,
-            include_unmined = params.0.include_unmined,
-            limit = params.0.limit,
-            "tool.invocation kind=routine_list"
-        );
-        self.require_m3_permissions(
-            "routine_list",
-            &crate::m3::routines::required_permissions_list(&params.0),
-        )?;
-        let db = self.m3_storage()?;
-        list_routines(&db, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Fetch one routine by stable id: the full mined record (template steps, schedule signature, support evidence with episode ids resolvable via episode_get), its operator lifecycle state (transitions audit trail, confidence history), hygiene taint provenance, routine automation install state, and armed auto-run state when those rows exist"
-    )]
-    pub async fn routine_inspect(
-        &self,
-        params: Parameters<RoutineInspectParams>,
-    ) -> Result<Json<RoutineInspectResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "routine_inspect",
-            routine_id = %params.0.routine_id,
-            "tool.invocation kind=routine_inspect"
-        );
-        self.require_m3_permissions(
-            "routine_inspect",
-            &crate::m3::routines::required_permissions_inspect(&params.0),
-        )?;
-        let db = self.m3_storage()?;
-        inspect_routine(&db, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Apply one routine lifecycle/arming mutation. Lifecycle actions (confirm, disable, enable, archive, rename) update CF_ROUTINE_STATE with audit/readback. Arming actions (arm, disarm) update CF_KV armed_routine/v1 for installed routine automations without changing lifecycle: arm_schedule/arm_intent select schedule and live-intent triggers, failure_threshold controls self-disarm after consecutive failed runs."
-    )]
-    pub async fn routine_update(
-        &self,
-        params: Parameters<RoutineUpdateParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<RoutineUpdateResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "routine_update",
-            routine_id = %params.0.routine_id,
-            action = ?params.0.action,
-            has_label = params.0.label.is_some(),
-            has_note = params.0.note.is_some(),
-            "tool.invocation kind=routine_update"
-        );
-        self.require_m3_permissions(
-            "routine_update",
-            &crate::m3::routines::required_permissions_update(&params.0),
-        )?;
-        let by_session = super::context::mcp_session_id_from_request_context(&request_context)?
-            .unwrap_or_else(|| "stdio".to_owned());
-        let db = self.m3_storage()?;
-        update_routine(&db, &params.0, &by_session).map(Json)
     }
 
     #[tool(description = "Write bounded synthetic probe rows to a storage column family")]
