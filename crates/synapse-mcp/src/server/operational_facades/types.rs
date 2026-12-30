@@ -6,11 +6,6 @@ use serde::{Deserialize, Serialize};
 use crate::server::tool_profiles::CodexClientSurfaceSnapshot;
 
 use crate::m3::{
-    hygiene::{
-        HygieneFlagsParams, HygieneFlagsResponse, HygieneReportParams, HygieneReportResponse,
-        HygieneScanStorageParams, HygieneScanStorageResponse, HygieneScanTextParams,
-        HygieneScanTextResponse,
-    },
     local_models::{
         LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
         LocalModelProbeResponse, LocalModelRegisterParams, LocalModelRegisterResponse,
@@ -148,56 +143,6 @@ pub struct ModelResponse {
     pub update: Option<LocalModelUpdateResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove: Option<LocalModelRemoveResponse>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HygieneOperation {
-    ScanText,
-    ScanStorage,
-    Flags,
-    Report,
-}
-
-impl HygieneOperation {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ScanText => "scan_text",
-            Self::ScanStorage => "scan_storage",
-            Self::Flags => "flags",
-            Self::Report => "report",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HygieneParams {
-    pub operation: HygieneOperation,
-    #[serde(default)]
-    pub scan_text: Option<HygieneScanTextParams>,
-    #[serde(default)]
-    pub scan_storage: Option<HygieneScanStorageParams>,
-    #[serde(default)]
-    pub flags: Option<HygieneFlagsParams>,
-    #[serde(default)]
-    pub report: Option<HygieneReportParams>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HygieneResponse {
-    pub operation: HygieneOperation,
-    pub source_of_truth: String,
-    pub readback_source_of_truth: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scan_text: Option<HygieneScanTextResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scan_storage: Option<HygieneScanStorageResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flags: Option<HygieneFlagsResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<HygieneReportResponse>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

@@ -21,12 +21,8 @@ const TOOL_PROFILE_SOURCE_OF_TRUTH: &str = "CF_SESSIONS mcp/tool-profile/v1/<ses
 const TOOL_PROFILE_ROW_KIND: &str = "mcp_tool_profile";
 const TOOL_PROFILE_SCHEMA_VERSION: u32 = 1;
 const MAX_PROFILE_REASON_CHARS: usize = 1024;
-/// #1559: source of truth for the runtime reality-write opt-in overlay.
-const REALITY_WRITE_GRANT_SOURCE_OF_TRUTH: &str =
-    "in-memory M3State reality_write_grant overlay + CF_ACTION_LOG audit rows";
-/// #1559: the misleading-contract fix, stated on every reality-write status and
-/// grant/revoke response so a facade profile is never mistaken for a grant.
-const PROFILE_INDEPENDENT_OF_GRANTS_NOTE: &str = "the selected facade tool-visibility profile (e.g. full_capability) is INDEPENDENT of M3 permission grants and never yields WRITE_STORAGE by itself; reality-write requires an explicit startup grant (SYNAPSE_MCP_ALLOWED_PERMISSIONS listing WRITE_STORAGE) or a runtime profile operation=grant_reality_write overlay";
+/// Stated on every status response so a facade profile is never mistaken for a grant.
+const PROFILE_INDEPENDENT_OF_GRANTS_NOTE: &str = "the selected facade tool-visibility profile (e.g. full_capability) is INDEPENDENT of M3 permission grants and never yields WRITE_STORAGE by itself; storage writes require an explicit startup grant (SYNAPSE_MCP_ALLOWED_PERMISSIONS listing WRITE_STORAGE)";
 pub(crate) const PUBLIC_TOOL_LIMIT: usize = 40;
 pub(crate) const PUBLIC_TOOL_OPENAI_PAYLOAD_BUDGET_BYTES: usize = 200_000;
 const PUBLIC_TOOL_REGISTRY_SOURCE_OF_TRUTH: &str =
@@ -70,14 +66,10 @@ pub(crate) const PUBLIC_TOOL_NAMES: &[&str] = &[
     "episode",
     "routine",
     "assist",
-    "reality",
-    "verification",
     "storage",
     "model",
     "cost",
-    "hygiene",
     "audit",
-    "replay",
     "privacy",
     "setup",
     "telemetry",
@@ -152,10 +144,6 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "escalation_list",
     "get_target",
     "hidden_desktop_pip_frame",
-    "hygiene_flags",
-    "hygiene_report",
-    "hygiene_scan_storage",
-    "hygiene_scan_text",
     "intent_current",
     "intent_detect_tick",
     "local_model_list",
@@ -163,14 +151,10 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "local_model_register",
     "local_model_remove",
     "local_model_update",
-    "observe_delta",
     "profile_authoring_generate",
     "profile_authoring_inspect",
     "profile_authoring_list",
-    "reality_audit",
-    "reality_baseline",
     "release_all",
-    "replay_record",
     "routine_automate",
     "routine_feedback",
     "routine_inspect",
@@ -205,17 +189,11 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "timeline_get",
     "timeline_pause",
     "timeline_purge",
-    "timeline_redact",
     "timeline_resume",
     "timeline_search",
     "timeline_stats",
     "tool_profile_set",
     "tool_profile_status",
-    "verification_audit",
-    "verification_bind",
-    "verification_inbox",
-    "verification_poll",
-    "verification_sources",
     "window_list",
     "workspace_get",
     "workspace_list",
@@ -274,24 +252,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
                 Some("CF_SESSIONS row readback + notifications/tools/list_changed attempt"),
                 error_codes::TOOL_PROFILE_POLICY_DENIED,
                 "hold the required lease/profile permission, provide reason/confirmation, then retry",
-            ),
-            op(
-                "grant_reality_write",
-                true,
-                false,
-                "in-memory M3State reality_write_grant overlay + CF_ACTION_LOG audit rows",
-                Some("overlay status readback + CF_ACTION_LOG intent/final audit rows"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "own the foreground input lease (act operation=lease_acquire), then retry with confirm_break_glass=true and a non-empty reason",
-            ),
-            op(
-                "revoke_reality_write",
-                true,
-                false,
-                "in-memory M3State reality_write_grant overlay + CF_ACTION_LOG audit rows",
-                Some("overlay status readback (cleared) + CF_ACTION_LOG intent/final audit rows"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide an MCP session id; revoke is always permitted (de-escalation) and audited",
             ),
         ],
     ),
@@ -1658,92 +1618,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
         ],
     ),
     facade_contract(
-        "reality",
-        "RealityOperation",
-        "CF_KV reality baseline/delta/audit rows + physical observation readback",
-        &[
-            op(
-                "baseline",
-                true,
-                true,
-                "CF_KV reality head/baseline rows + physical observation readback",
-                Some("reality head/baseline row readback"),
-                error_codes::STORAGE_READ_FAILED,
-                "fix baseline profile/epoch params and inspect reality rows",
-            ),
-            op(
-                "delta",
-                true,
-                true,
-                "CF_KV reality delta/head rows + physical observation readback",
-                Some("delta rows and cursor/head readback"),
-                error_codes::STORAGE_READ_FAILED,
-                "fix delta cursor/profile params and inspect reality delta rows",
-            ),
-            op(
-                "audit",
-                true,
-                true,
-                "CF_KV reality audit/head rows + fresh physical observation readback",
-                Some("audit row and drift/head readback"),
-                error_codes::STORAGE_READ_FAILED,
-                "read the latest baseline and retry drift audit with bounded scope",
-            ),
-        ],
-    ),
-    facade_contract(
-        "verification",
-        "VerificationOperation",
-        "CF_KV verification/audit/v1 + verification/binding/v1 + bound Chrome tab readback",
-        &[
-            op(
-                "inbox",
-                true,
-                true,
-                "bound Chrome tab visible text + CF_KV verification/audit/v1 row",
-                Some("masked audit row readback"),
-                error_codes::ACTION_TARGET_INVALID,
-                "bind/select the logged-in verification tab and inspect audit row",
-            ),
-            op(
-                "poll",
-                true,
-                true,
-                "bound Chrome tab visible text polling + CF_KV verification/audit/v1 row",
-                Some("masked audit row readback from final poll"),
-                error_codes::ACTION_TARGET_INVALID,
-                "bind/select the logged-in verification tab and inspect audit row",
-            ),
-            op(
-                "audit",
-                false,
-                false,
-                "CF_KV verification/audit/v1 prefix scan",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect verification audit prefix and storage health",
-            ),
-            op(
-                "bind",
-                true,
-                true,
-                "CF_KV verification/binding/v1 exact source row",
-                Some("binding row readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "provide a non-empty source and inspect binding row readback",
-            ),
-            op(
-                "sources",
-                false,
-                false,
-                "CF_KV verification/binding/v1 prefix scan",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect verification binding prefix and storage health",
-            ),
-        ],
-    ),
-    facade_contract(
         "storage",
         "StorageOperation",
         "RocksDB CF metadata + exact row readbacks",
@@ -1882,49 +1756,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
         ],
     ),
     facade_contract(
-        "hygiene",
-        "HygieneOperation",
-        "CF_KV hygiene flags + physical source rows + downstream learned-state joins",
-        &[
-            op(
-                "scan_text",
-                true,
-                false,
-                "caller text + optional physical source row",
-                Some("CF_KV hygiene flag row readback when persist=true"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "run without persist for read-only scoring or switch to maintenance before persisting flags",
-            ),
-            op(
-                "scan_storage",
-                true,
-                false,
-                "CF_OBSERVATIONS/CF_TIMELINE source rows",
-                Some("CF_KV hygiene flag rows linked to exact source keys"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before batch-scanning storage",
-            ),
-            op(
-                "flags",
-                false,
-                false,
-                "CF_KV hygiene/flag/v1 rows",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect hygiene flag prefix/cursor and storage health",
-            ),
-            op(
-                "report",
-                false,
-                false,
-                "CF_KV hygiene flags + CF_EPISODES/CF_ROUTINES/profile-authoring joins",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect hygiene report joins and storage health",
-            ),
-        ],
-    ),
-    facade_contract(
         "audit",
         "AuditOperation",
         "CF_ACTION_LOG + daemon lifecycle JSONL ledgers + profile audit storage rows",
@@ -1977,61 +1808,9 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
         ],
     ),
     facade_contract(
-        "replay",
-        "ReplayOperation",
-        "Synapse replay JSONL artifacts + CF_KV demo-record row + CF_TIMELINE DemoMarker rows",
-        &[
-            op(
-                "record",
-                true,
-                false,
-                "live observations/events stream written to replay JSONL artifact",
-                Some("replay JSONL file byte/hash/record inspection"),
-                error_codes::STORAGE_READ_FAILED,
-                "fix replay target/format/path and inspect the replay artifact root",
-            ),
-            op(
-                "demo_status",
-                false,
-                false,
-                "CF_KV timeline/demo-record/v1 hydrated DemoRecordControl",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect CF_KV timeline/demo-record/v1 and retry demo_status",
-            ),
-            op(
-                "demo_start",
-                true,
-                false,
-                "CF_KV timeline/demo-record/v1 + CF_TIMELINE DemoMarker start row",
-                Some("demo control row + command audit row readback"),
-                error_codes::STORAGE_READ_FAILED,
-                "fix profile/duration/path and inspect demo control/timeline rows",
-            ),
-            op(
-                "demo_stop",
-                true,
-                false,
-                "CF_KV timeline/demo-record/v1 + CF_TIMELINE DemoMarker rows + replay JSONL artifact",
-                Some("replay JSONL file byte/hash/record inspection"),
-                error_codes::STORAGE_READ_FAILED,
-                "inspect active demo status and source rows before retrying demo_stop",
-            ),
-            op(
-                "artifact_inspect",
-                false,
-                false,
-                "replay JSONL artifact bytes under the Synapse replay root",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "verify the replay artifact path exists and contains valid JSONL",
-            ),
-        ],
-    ),
-    facade_contract(
         "privacy",
         "PrivacyOperation",
-        "CF_KV timeline/control/v1 + CF_TIMELINE rows/audit rows + hygiene flag/taint rows",
+        "CF_KV timeline/control/v1 + CF_TIMELINE rows/audit rows",
         &[
             op(
                 "pause",
@@ -2059,15 +1838,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
                 Some("runtime/effective exclusion set readback"),
                 error_codes::TOOL_PROFILE_POLICY_DENIED,
                 "escalate before mutating exclusions; read-only exclusion inspection is allowed",
-            ),
-            op(
-                "redact",
-                true,
-                false,
-                "physical source rows + hygiene taint/audit rows",
-                Some("redacted source rows plus hygiene taint/audit readback"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "escalate to an explicit privacy/admin profile and inspect source rows plus hygiene taint/audit rows",
             ),
             op(
                 "purge",
@@ -2574,9 +2344,8 @@ pub(crate) struct HiddenToolCapabilityRoute {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ToolProfileStatusResponse {
     pub snapshot: ToolProfileSnapshot,
-    /// #1559: effective M3 permission grants, their config source, and any
-    /// active runtime reality-write overlay — so the effective write posture is
-    /// coherent and `full_capability` is never mistaken for a write grant.
+    /// Effective M3 permission grants and their config source, so `full_capability`
+    /// is never mistaken for a write grant.
     pub m3_permissions: M3PermissionStatus,
 }
 
@@ -2589,22 +2358,7 @@ pub(crate) struct M3PermissionStatus {
     pub effective_grant_names: Vec<String>,
     /// Where those startup grants came from (env / CLI / fail-closed default).
     pub config_source: &'static str,
-    /// True when a non-expired runtime reality-write overlay is active.
-    pub reality_write_overlay_active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reality_write_overlay: Option<RealityWriteOverlayReadback>,
     pub profile_independent_of_grants_note: &'static str,
-}
-
-/// #1559: serialized readback of the active runtime reality-write overlay.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RealityWriteOverlayReadback {
-    pub granted_by: String,
-    pub reason: String,
-    pub granted_at: String,
-    pub expires_at: String,
-    pub remaining_ms: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -2623,13 +2377,6 @@ pub(crate) struct ToolProfileSetParams {
 pub(crate) enum ProfileOperation {
     Status,
     Set,
-    /// #1559: install the runtime reality-write opt-in overlay. Gated exactly
-    /// like an explicit break_glass escalation (confirm_break_glass + non-empty
-    /// reason + this session owns the foreground input lease).
-    GrantRealityWrite,
-    /// #1559: clear the runtime reality-write overlay, restoring the fail-closed
-    /// default. De-escalation, so it needs only an MCP session id (audited).
-    RevokeRealityWrite,
 }
 
 impl ProfileOperation {
@@ -2637,8 +2384,6 @@ impl ProfileOperation {
         match self {
             Self::Status => "status",
             Self::Set => "set",
-            Self::GrantRealityWrite => "grant_reality_write",
-            Self::RevokeRealityWrite => "revoke_reality_write",
         }
     }
 }
@@ -2689,38 +2434,6 @@ pub(crate) struct ProfileResponse {
     /// Compact set readback (default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_summary: Option<ToolProfileSetSummary>,
-    /// #1559: grant/revoke result for the runtime reality-write overlay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reality_write: Option<RealityWriteGrantResponse>,
-}
-
-/// #1559: result of a `profile operation=grant_reality_write` /
-/// `revoke_reality_write` call. Carries the durable audit readbacks and the
-/// overlay's bounded-TTL expiry so the caller can prove the escalation happened
-/// and see exactly when it lapses.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RealityWriteGrantResponse {
-    pub operation: ProfileOperation,
-    pub source_of_truth: &'static str,
-    /// True when a runtime reality-write overlay is active after this call
-    /// (always false after revoke).
-    pub overlay_active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub granted_by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub granted_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaining_ms: Option<u64>,
-    pub ttl_seconds: u64,
-    pub lease_proof: ToolProfileLeaseProof,
-    pub intent_audit: ToolProfileAuditReadback,
-    pub final_audit: ToolProfileAuditReadback,
-    pub profile_independent_of_grants_note: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -2872,7 +2585,7 @@ impl ToolProfileSetResponse {
 #[tool_router(router = tool_profile_tool_router, vis = "pub(super)")]
 impl SynapseService {
     #[tool(
-        description = "Public profile facade. operation=status reads this MCP session's effective profile, visible public facade tools, durable CF_SESSIONS policy row, facade contract, and effective M3 permission grants (with config source + any active reality-write overlay). operation=set persists a new profile through the same audited readback path as tool_profile_set; explicit advanced profiles require confirm_break_glass=true and a non-empty reason, and break_glass/full_capability also require the foreground input lease. operation=grant_reality_write installs a bounded-TTL, audited, revocable reality-write opt-in overlay (gated exactly like break_glass: confirm_break_glass=true + non-empty reason + this session owns the foreground input lease); operation=revoke_reality_write clears it. The selected profile is INDEPENDENT of M3 permission grants and never yields WRITE_STORAGE by itself. status/set return a compact status_summary/set_summary by default (profile, visible tool count+sha, tool-surface delta, policy row key/sha, audit keys, lease proof); pass detail=true for the full before/after snapshots."
+        description = "Public profile facade. operation=status reads this MCP session's effective profile, visible public facade tools, durable CF_SESSIONS policy row, facade contract, and effective M3 permission grants (with config source). operation=set persists a new profile through the same audited readback path as tool_profile_set; explicit advanced profiles require confirm_break_glass=true and a non-empty reason, and break_glass/full_capability also require the foreground input lease. The selected profile is INDEPENDENT of M3 permission grants and never yields WRITE_STORAGE by itself. status/set return a compact status_summary/set_summary by default (profile, visible tool count+sha, tool-surface delta, policy row key/sha, audit keys, lease proof); pass detail=true for the full before/after snapshots."
     )]
     pub async fn profile(
         &self,
@@ -2910,7 +2623,6 @@ impl SynapseService {
                     set: None,
                     status_summary,
                     set_summary: None,
-                    reality_write: None,
                 }))
             }
             ProfileOperation::Set => {
@@ -2946,53 +2658,6 @@ impl SynapseService {
                     set,
                     status_summary: None,
                     set_summary,
-                    reality_write: None,
-                }))
-            }
-            ProfileOperation::GrantRealityWrite => {
-                let session_id = super::context::mcp_session_id_from_request_context(
-                    &request_context,
-                )?
-                .ok_or_else(|| {
-                    mcp_error(
-                        error_codes::HTTP_SESSION_INVALID,
-                        "profile operation=grant_reality_write requires an MCP session id so the escalation can be persisted",
-                    )
-                })?;
-                let reality_write = self.apply_reality_write_grant(
-                    &session_id,
-                    params.reason.as_deref(),
-                    params.confirm_break_glass,
-                )?;
-                Ok(Json(ProfileResponse {
-                    operation: ProfileOperation::GrantRealityWrite,
-                    source_of_truth: REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-                    status: None,
-                    set: None,
-                    status_summary: None,
-                    set_summary: None,
-                    reality_write: Some(reality_write),
-                }))
-            }
-            ProfileOperation::RevokeRealityWrite => {
-                let session_id = super::context::mcp_session_id_from_request_context(
-                    &request_context,
-                )?
-                .ok_or_else(|| {
-                    mcp_error(
-                        error_codes::HTTP_SESSION_INVALID,
-                        "profile operation=revoke_reality_write requires an MCP session id so the revoke can be persisted",
-                    )
-                })?;
-                let reality_write = self.apply_reality_write_revoke(&session_id)?;
-                Ok(Json(ProfileResponse {
-                    operation: ProfileOperation::RevokeRealityWrite,
-                    source_of_truth: REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-                    status: None,
-                    set: None,
-                    status_summary: None,
-                    set_summary: None,
-                    reality_write: Some(reality_write),
                 }))
             }
         }
@@ -3061,27 +2726,14 @@ impl SynapseService {
     }
 
     /// #1559: coherent effective-permission readback drawn from live M3State —
-    /// startup grants + config source + any active runtime reality-write overlay.
+    /// startup grants + config source.
     pub(super) fn m3_permission_status(&self) -> Result<M3PermissionStatus, ErrorData> {
-        let mut state = self.m3_state.lock().map_err(|_err| {
+        let state = self.m3_state.lock().map_err(|_err| {
             mcp_error(
                 error_codes::TOOL_INTERNAL_ERROR,
                 "M3 service state lock poisoned while reading permission status",
             )
         })?;
-        // Consult (and lazily clear any expired) overlay so the readback matches
-        // exactly what enforcement would decide right now.
-        let overlay_active = state.reality_write_grant_active();
-        let overlay =
-            state
-                .reality_write_grant_snapshot()
-                .map(|snapshot| RealityWriteOverlayReadback {
-                    granted_by: snapshot.granted_by,
-                    reason: snapshot.reason,
-                    granted_at: snapshot.granted_at.to_rfc3339(),
-                    expires_at: snapshot.expires_at.to_rfc3339(),
-                    remaining_ms: snapshot.remaining_ms,
-                });
         let effective_grant_names = state
             .permission_grants
             .names()
@@ -3091,202 +2743,9 @@ impl SynapseService {
         let config_source = state.permission_grants_source;
         drop(state);
         Ok(M3PermissionStatus {
-            source_of_truth: "M3State.permission_grants (startup) + in-memory reality_write_grant overlay",
+            source_of_truth: "M3State.permission_grants (startup)",
             effective_grant_names,
             config_source,
-            reality_write_overlay_active: overlay_active,
-            reality_write_overlay: overlay,
-            profile_independent_of_grants_note: PROFILE_INDEPENDENT_OF_GRANTS_NOTE,
-        })
-    }
-
-    /// #1559: install the runtime reality-write opt-in overlay for a session.
-    /// Gated exactly like an explicit break_glass escalation (confirm + non-empty
-    /// reason + this session owns the foreground input lease) and audited to
-    /// CF_ACTION_LOG (intent + final). Fail-closed: any unmet gate denies and the
-    /// overlay is never installed. Takes `session_id` directly so the facade
-    /// handler and unit tests share one gated path.
-    pub(super) fn apply_reality_write_grant(
-        &self,
-        session_id: &str,
-        reason: Option<&str>,
-        confirm_break_glass: bool,
-    ) -> Result<RealityWriteGrantResponse, ErrorData> {
-        let reason = normalize_reason(reason)?;
-        let lease_proof = break_glass_lease_proof(session_id, ToolProfileKind::BreakGlass);
-        let command_payload = json!({
-            "operation": "grant_reality_write",
-            "reason": reason,
-            "confirm_break_glass": confirm_break_glass,
-        });
-        let command_before = json!({
-            "source_of_truth": REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-            "lease_proof": lease_proof,
-        });
-        let intent_audit = audit_readback(self.command_audit_intent(
-            super::command_audit::CommandAuditInput::mcp(
-                "profile",
-                "grant_reality_write",
-                Some(session_id.to_owned()),
-                Some(session_id.to_owned()),
-                command_payload.clone(),
-                command_before.clone(),
-                Value::Null,
-                "pending",
-            ),
-        )?);
-
-        if let Err(error) = validate_reality_write_grant_gate(
-            session_id,
-            reason.as_deref(),
-            confirm_break_glass,
-            &lease_proof,
-        ) {
-            let final_audit = self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "profile",
-                    "grant_reality_write",
-                    Some(session_id.to_owned()),
-                    Some(session_id.to_owned()),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-                        "overlay_active": false,
-                        "lease_proof": lease_proof,
-                    }),
-                    "error",
-                )
-                .with_error(
-                    super::command_audit::command_audit_error_from_error_data(&error),
-                ),
-            )?;
-            let _final_audit = audit_readback(final_audit);
-            return Err(error);
-        }
-
-        let snapshot = {
-            let mut state = self.m3_state.lock().map_err(|_err| {
-                mcp_error(
-                    error_codes::TOOL_INTERNAL_ERROR,
-                    "M3 service state lock poisoned while granting reality-write overlay",
-                )
-            })?;
-            state.grant_reality_write(session_id.to_owned(), reason.clone().unwrap_or_default())
-        };
-        tracing::warn!(
-            code = "REALITY_WRITE_GRANTED",
-            session_id = %session_id,
-            reason = reason.as_deref().unwrap_or(""),
-            expires_at = %snapshot.expires_at.to_rfc3339(),
-            ttl_seconds = crate::m3::REALITY_WRITE_GRANT_MAX_TTL.as_secs(),
-            "runtime reality-write overlay granted (#1559)"
-        );
-        let final_audit = audit_readback(self.command_audit_final(
-            super::command_audit::CommandAuditInput::mcp(
-                "profile",
-                "grant_reality_write",
-                Some(session_id.to_owned()),
-                Some(session_id.to_owned()),
-                command_payload,
-                command_before,
-                json!({
-                    "source_of_truth": REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-                    "overlay_active": true,
-                    "granted_by": session_id,
-                    "expires_at": snapshot.expires_at.to_rfc3339(),
-                    "remaining_ms": snapshot.remaining_ms,
-                    "lease_proof": lease_proof,
-                }),
-                "ok",
-            ),
-        )?);
-
-        Ok(RealityWriteGrantResponse {
-            operation: ProfileOperation::GrantRealityWrite,
-            source_of_truth: REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-            overlay_active: true,
-            granted_by: Some(session_id.to_owned()),
-            reason,
-            granted_at: Some(snapshot.granted_at.to_rfc3339()),
-            expires_at: Some(snapshot.expires_at.to_rfc3339()),
-            remaining_ms: Some(snapshot.remaining_ms),
-            ttl_seconds: crate::m3::REALITY_WRITE_GRANT_MAX_TTL.as_secs(),
-            lease_proof,
-            intent_audit,
-            final_audit,
-            profile_independent_of_grants_note: PROFILE_INDEPENDENT_OF_GRANTS_NOTE,
-        })
-    }
-
-    /// #1559: clear the runtime reality-write overlay for a session, restoring
-    /// the fail-closed default with no residue. De-escalation, so it needs only
-    /// an MCP session id; still audited to CF_ACTION_LOG.
-    pub(super) fn apply_reality_write_revoke(
-        &self,
-        session_id: &str,
-    ) -> Result<RealityWriteGrantResponse, ErrorData> {
-        let lease_proof = break_glass_lease_proof(session_id, ToolProfileKind::BreakGlass);
-        let command_payload = json!({ "operation": "revoke_reality_write" });
-        let command_before = json!({ "source_of_truth": REALITY_WRITE_GRANT_SOURCE_OF_TRUTH });
-        let intent_audit = audit_readback(self.command_audit_intent(
-            super::command_audit::CommandAuditInput::mcp(
-                "profile",
-                "revoke_reality_write",
-                Some(session_id.to_owned()),
-                Some(session_id.to_owned()),
-                command_payload.clone(),
-                command_before.clone(),
-                Value::Null,
-                "pending",
-            ),
-        )?);
-
-        let revoked = {
-            let mut state = self.m3_state.lock().map_err(|_err| {
-                mcp_error(
-                    error_codes::TOOL_INTERNAL_ERROR,
-                    "M3 service state lock poisoned while revoking reality-write overlay",
-                )
-            })?;
-            state.revoke_reality_write()
-        };
-        tracing::warn!(
-            code = "REALITY_WRITE_REVOKED",
-            session_id = %session_id,
-            was_active = revoked.is_some(),
-            "runtime reality-write overlay revoked (#1559)"
-        );
-        let final_audit = audit_readback(self.command_audit_final(
-            super::command_audit::CommandAuditInput::mcp(
-                "profile",
-                "revoke_reality_write",
-                Some(session_id.to_owned()),
-                Some(session_id.to_owned()),
-                command_payload,
-                command_before,
-                json!({
-                    "source_of_truth": REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-                    "overlay_active": false,
-                    "was_active": revoked.is_some(),
-                }),
-                "ok",
-            ),
-        )?);
-
-        Ok(RealityWriteGrantResponse {
-            operation: ProfileOperation::RevokeRealityWrite,
-            source_of_truth: REALITY_WRITE_GRANT_SOURCE_OF_TRUTH,
-            overlay_active: false,
-            granted_by: revoked.as_ref().map(|snapshot| snapshot.granted_by.clone()),
-            reason: revoked.as_ref().map(|snapshot| snapshot.reason.clone()),
-            granted_at: None,
-            expires_at: None,
-            remaining_ms: None,
-            ttl_seconds: 0,
-            lease_proof,
-            intent_audit,
-            final_audit,
             profile_independent_of_grants_note: PROFILE_INDEPENDENT_OF_GRANTS_NOTE,
         })
     }
@@ -3947,47 +3406,6 @@ fn validate_profile_set_policy(
                 "profile": profile.as_str(),
                 "lease_proof": lease_proof,
                 "resolution": "call act operation=lease_acquire first, then retry profile operation=set or tool_profile_set with confirm_break_glass=true and a reason",
-            })),
-        ));
-    }
-    Ok(())
-}
-
-/// #1559: gate for `profile operation=grant_reality_write`. Requires the exact
-/// strictest existing escalation posture — explicit operator confirmation
-/// (`confirm_break_glass=true`), a non-empty reason, and that THIS session owns
-/// the foreground input lease (matching full_capability/break_glass). Fail-closed:
-/// any unmet gate returns an error and the caller never installs the overlay.
-fn validate_reality_write_grant_gate(
-    session_id: &str,
-    reason: Option<&str>,
-    confirm_break_glass: bool,
-    lease_proof: &ToolProfileLeaseProof,
-) -> Result<(), ErrorData> {
-    if !confirm_break_glass {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "profile operation=grant_reality_write requires confirm_break_glass=true",
-        ));
-    }
-    if reason.is_none_or(str::is_empty) {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "profile operation=grant_reality_write requires a non-empty reason",
-        ));
-    }
-    if !lease_proof.caller_is_owner {
-        return Err(ErrorData::new(
-            ErrorCode(-32099),
-            format!(
-                "profile operation=grant_reality_write requires this MCP session to own the foreground input lease; current owner={:?}",
-                lease_proof.owner_session_id
-            ),
-            Some(json!({
-                "code": error_codes::ACTION_FOREGROUND_LEASE_NOT_HELD,
-                "session_id": session_id,
-                "lease_proof": lease_proof,
-                "resolution": "call act operation=lease_acquire first, then retry profile operation=grant_reality_write with confirm_break_glass=true and a non-empty reason",
             })),
         ));
     }

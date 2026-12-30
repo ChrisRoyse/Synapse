@@ -497,7 +497,7 @@ impl SynapseService {
         let mut observation = ObservationAssembler::new()
             .assemble(include, input)
             .map_err(|err| mcp_error(err.code(), err.to_string()))?;
-        attach_observation_hygiene_annotations(&mut observation)?;
+        attach_observation_injection_annotations(&mut observation)?;
 
         let mut state = self.m1_state()?;
         state.last_observed_foreground = Some(observation.foreground.clone());
@@ -621,7 +621,7 @@ impl SynapseService {
         .await;
         super::enrich_input_with_browser_ocr(&mut input, super::find_cdp_max_nodes());
         let mut response = super::match_find_input(&input, &params.0);
-        attach_find_hygiene_annotations(&mut response);
+        attach_find_injection_annotations(&mut response);
         Ok(Json(response))
     }
 
@@ -653,7 +653,7 @@ impl SynapseService {
                 .read_text_web_element(element_id, backend_node_id, &params.0)
                 .await?;
             crate::m1::enforce_require_text(&result, params.0.require_text)?;
-            attach_ocr_hygiene_annotations(&mut result);
+            attach_ocr_injection_annotations(&mut result);
             return Ok(Json(result));
         }
         let session_id = super::context::mcp_session_id_from_request_context(&request_context)?;
@@ -678,7 +678,7 @@ impl SynapseService {
                 // #1557 fail-closed gate, applied to the final (post-cache)
                 // result so require_text is honoured on a CF_OCR_CACHE hit too.
                 crate::m1::enforce_require_text(&result, params.0.require_text)?;
-                attach_ocr_hygiene_annotations(&mut result);
+                attach_ocr_injection_annotations(&mut result);
                 Ok(Json(result))
             }
             Err(error) => {
@@ -691,7 +691,7 @@ impl SynapseService {
                 let mut result =
                     self.read_text_hidden_desktop(&params.0, session_id, hwnd, error)?;
                 crate::m1::enforce_require_text(&result, params.0.require_text)?;
-                attach_ocr_hygiene_annotations(&mut result);
+                attach_ocr_injection_annotations(&mut result);
                 Ok(Json(result))
             }
         }
@@ -19376,11 +19376,6 @@ impl SynapseService {
                     recognition_latency_ms = row.recognition_latency_ms,
                     "OCR cache hit"
                 );
-                crate::m3::hygiene::scan_and_persist_ocr_result(
-                    &runtime,
-                    &row.result,
-                    cache_key.as_bytes(),
-                )?;
                 return Ok(row.result);
             }
         }
@@ -19457,11 +19452,6 @@ impl SynapseService {
                     format!("OCR cache readback result mismatch for key {cache_key}"),
                 ));
             }
-            crate::m3::hygiene::scan_and_persist_ocr_result(
-                &runtime,
-                &readback.result,
-                cache_key.as_bytes(),
-            )?;
         }
 
         tracing::info!(
@@ -20051,12 +20041,12 @@ fn page_text_info_from_parts(
         perceived_text_notice: None,
         suspected_injection: Vec::new(),
     };
-    attach_page_text_hygiene_annotations(&mut info);
+    attach_page_text_injection_annotations(&mut info);
     info
 }
 
 #[cfg(windows)]
-fn attach_page_text_hygiene_annotations(info: &mut CdpPageTextInfo) {
+fn attach_page_text_injection_annotations(info: &mut CdpPageTextInfo) {
     let mut annotations = Vec::new();
     if let Some(text) = &info.text {
         push_text_annotations(&mut annotations, "/page_text/text", text);
@@ -20638,7 +20628,7 @@ fn template_value(field_name: &str, path: &str, index: usize) -> PerceptionResul
     }
 }
 
-fn attach_observation_hygiene_annotations(
+fn attach_observation_injection_annotations(
     observation: &mut synapse_core::Observation,
 ) -> Result<(), ErrorData> {
     let mut annotations = Vec::new();
@@ -20700,7 +20690,7 @@ fn attach_observation_hygiene_annotations(
     Ok(())
 }
 
-fn attach_ocr_hygiene_annotations(result: &mut OcrResult) {
+fn attach_ocr_injection_annotations(result: &mut OcrResult) {
     let mut annotations = Vec::new();
     push_text_annotations(&mut annotations, "/full_text", &result.full_text);
     for (index, word) in result.words.iter().enumerate() {
@@ -20709,7 +20699,7 @@ fn attach_ocr_hygiene_annotations(result: &mut OcrResult) {
     apply_annotations_to_ocr_result(result, annotations);
 }
 
-fn attach_find_hygiene_annotations(response: &mut FindResponse) {
+fn attach_find_injection_annotations(response: &mut FindResponse) {
     let mut annotations = Vec::new();
     for (index, result) in response.results.iter().enumerate() {
         if let Some(name) = &result.name {
@@ -20775,7 +20765,10 @@ fn push_text_annotations(
     if text.trim().is_empty() {
         return;
     }
-    annotations.extend(crate::m3::hygiene::scan_perceived_text(source_path, text));
+    annotations.extend(crate::server::injection_scan::scan_perceived_text(
+        source_path,
+        text,
+    ));
 }
 
 fn apply_annotations_to_observation(

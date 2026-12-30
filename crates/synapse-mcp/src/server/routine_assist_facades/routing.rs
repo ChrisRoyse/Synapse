@@ -1,5 +1,5 @@
 use super::super::{ErrorData, Json, Parameters, SynapseService, tool, tool_router};
-use super::{assist, reality, routine, verification};
+use super::{assist, routine};
 
 use rmcp::{RoleServer, service::RequestContext};
 
@@ -25,26 +25,5 @@ impl SynapseService {
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<assist::AssistResponse>, ErrorData> {
         assist::handle(self, params, request_context).await
-    }
-
-    #[tool(
-        description = "Facade for delta-first reality baseline, delta, and audit operations in the <=40 public MCP surface. operation is a strict enum; exactly one matching operation spec is accepted. Delegates to reality_baseline/observe_delta/reality_audit and returns CF_KV reality row readback metadata."
-    )]
-    pub async fn reality(
-        &self,
-        params: Parameters<reality::RealityParams>,
-    ) -> Result<Json<reality::RealityResponse>, ErrorData> {
-        reality::handle(self, params).await
-    }
-
-    #[tool(
-        description = "Facade for verification inbox, polling, audit, binding, and source-list operations in the <=40 public MCP surface. operation is a strict enum; exactly one matching operation spec is accepted. Delegates to verification_* implementation paths and returns CF_KV audit/binding readback metadata."
-    )]
-    pub async fn verification(
-        &self,
-        params: Parameters<verification::VerificationParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<verification::VerificationResponse>, ErrorData> {
-        verification::handle(self, params, request_context).await
     }
 }

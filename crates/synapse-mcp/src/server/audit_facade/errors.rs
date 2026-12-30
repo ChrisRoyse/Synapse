@@ -6,7 +6,7 @@ use synapse_core::error_codes;
 
 use crate::server::ErrorData;
 
-use super::{AUDIT_SOT, AUDIT_TOOL, REPLAY_SOT, REPLAY_TOOL};
+use super::{AUDIT_SOT, AUDIT_TOOL};
 pub(super) fn invalid_operation(
     tool: &'static str,
     operation: &str,
@@ -178,31 +178,6 @@ pub(super) fn lifecycle_oversized_error(
             "row_status": status,
             "row_event_kind": event_kind,
             "remediation": "raise max_line_bytes for this matching row, or rotate/repair the lifecycle ledger after preserving forensic evidence; filtered reads skip only valid oversized rows that do not match the requested filters",
-        })),
-    )
-}
-
-pub(super) fn replay_artifact_corrupt_error(
-    path: &Path,
-    line_no: u64,
-    reason: impl Into<String>,
-) -> ErrorData {
-    ErrorData::new(
-        ErrorCode(-32099),
-        format!(
-            "replay operation=artifact_inspect found corrupt replay JSONL row {}:{}",
-            path.display(),
-            line_no
-        ),
-        Some(json!({
-            "code": error_codes::STORAGE_READ_FAILED,
-            "tool": REPLAY_TOOL,
-            "operation": "artifact_inspect",
-            "source_id": path.display().to_string(),
-            "source_of_truth": REPLAY_SOT,
-            "line_no": line_no,
-            "reason": reason.into(),
-            "remediation": "recreate the replay artifact from source rows or inspect the corrupt JSONL bytes",
         })),
     )
 }

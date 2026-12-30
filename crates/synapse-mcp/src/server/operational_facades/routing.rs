@@ -3,10 +3,10 @@ use rmcp::{RoleServer, service::RequestContext};
 use crate::server::{ErrorData, Json, Parameters, SynapseService, tool, tool_router};
 
 use super::{
-    hygiene, model, setup, storage, telemetry,
+    model, setup, storage, telemetry,
     types::{
-        HygieneParams, HygieneResponse, ModelParams, ModelResponse, SetupParams, SetupResponse,
-        StorageParams, StorageResponse, TelemetryParams, TelemetryResponse,
+        ModelParams, ModelResponse, SetupParams, SetupResponse, StorageParams, StorageResponse,
+        TelemetryParams, TelemetryResponse,
     },
 };
 
@@ -32,17 +32,6 @@ impl SynapseService {
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<ModelResponse>, ErrorData> {
         model::handle(self, params, request_context).await
-    }
-
-    #[tool(
-        description = "Public prompt-injection hygiene facade for the <=40 MCP surface. Read operations flags/report are normal-profile visible. scan_text without persistence is read-only; scan_text persist=true and scan_storage write CF_KV flag rows and are maintenance-gated with readback."
-    )]
-    pub async fn hygiene(
-        &self,
-        params: Parameters<HygieneParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<HygieneResponse>, ErrorData> {
-        hygiene::handle(self, params, request_context).await
     }
 
     #[tool(

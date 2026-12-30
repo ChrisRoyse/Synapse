@@ -165,8 +165,8 @@ fn registry_hint(tool: &str, field: &str) -> Option<Hint> {
             })
         }
         // `profile` operation values passed as fields. `ProfileOperation` values
-        // are status/set/grant_reality_write/revoke_reality_write.
-        ("profile", "status" | "set" | "grant_reality_write" | "revoke_reality_write") => {
+        // are status/set.
+        ("profile", "status" | "set") => {
             Some(Hint::OperationValue {
                 operation_field: "operation".to_owned(),
                 note: format!(

@@ -12,6 +12,10 @@
 
 ## Unreleased
 
+- Removed the `reality`, `verification`, `hygiene` and `replay` tools, the
+  `profile` reality-write grant, and `privacy` redaction by hygiene flag. Stored
+  rows are left in place. `observe`, `find`, `read_text` and page text still
+  flag suspected prompt injection.
 - Removed obsolete launcher scripts, their startup-task installer and outdated
   reports.
 - Removed the browser dashboard and every `/dashboard/*` route. The tray app now

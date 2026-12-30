@@ -9,9 +9,7 @@ use super::{
     AuditExportBundleResponse, AuditIntelligenceQueryParams, AuditIntelligenceQueryResponse,
     DemoRecordStartParams, DemoRecordStartResponse, DemoRecordStopParams, DemoRecordStopResponse,
     EpisodeGetParams, EpisodeGetResponse, EpisodeListParams, EpisodeListResponse,
-    EpisodeSegmentParams, EpisodeSegmentResponse, ErrorData, HygieneFlagsParams,
-    HygieneFlagsResponse, HygieneScanStorageParams, HygieneScanStorageResponse,
-    HygieneScanTextParams, HygieneScanTextResponse, Json, LocalModelListParams,
+    EpisodeSegmentParams, EpisodeSegmentResponse, ErrorData, Json, LocalModelListParams,
     LocalModelListResponse, LocalModelProbeParams, LocalModelProbeResponse,
     LocalModelRegisterParams, LocalModelRegisterResponse, LocalModelRemoveParams,
     LocalModelRemoveResponse, LocalModelUpdateParams, LocalModelUpdateResponse, Parameters,
@@ -26,16 +24,16 @@ use super::{
     ProfileRegistryInstallResponse, ProfileRegistryQueryParams, ProfileRegistryQueryResponse,
     ProfileRegistryRollbackParams, ProfileRegistryRollbackResponse, ReflexCancelParams,
     ReflexCancelResponse, ReflexHistoryParams, ReflexHistoryResponse, ReflexListParams,
-    ReflexListResponse, ReflexRegisterParams, ReflexRegisterResponse, ReplayRecordParams,
-    ReplayRecordResponse, RoutineAutomateParams, RoutineAutomateResponse, RoutineInspectParams,
-    RoutineInspectResponse, RoutineListParams, RoutineListResponse, RoutineMineParams,
-    RoutineMineResponse, RoutineUpdateParams, RoutineUpdateResponse, StorageGcOnceParams,
-    StorageGcOnceResponse, StorageInspectParams, StorageInspectResponse,
-    StoragePressureSampleParams, StoragePressureSampleResponse, StoragePutProbeRowsParams,
-    StoragePutProbeRowsResponse, SubscribeCancelParams, SubscribeCancelResponse, SubscribeParams,
-    SubscribeResponse, SynapseService, TimelineExclusionsParams, TimelineExclusionsResponse,
-    TimelinePauseParams, TimelinePauseResponse, TimelinePurgeParams, TimelinePurgeResponse,
-    TimelineResumeParams, TimelineResumeResponse, TimelineSearchParams, TimelineSearchResponse,
+    ReflexListResponse, ReflexRegisterParams, ReflexRegisterResponse, RoutineAutomateParams,
+    RoutineAutomateResponse, RoutineInspectParams, RoutineInspectResponse, RoutineListParams,
+    RoutineListResponse, RoutineMineParams, RoutineMineResponse, RoutineUpdateParams,
+    RoutineUpdateResponse, StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams,
+    StorageInspectResponse, StoragePressureSampleParams, StoragePressureSampleResponse,
+    StoragePutProbeRowsParams, StoragePutProbeRowsResponse, SubscribeCancelParams,
+    SubscribeCancelResponse, SubscribeParams, SubscribeResponse, SynapseService,
+    TimelineExclusionsParams, TimelineExclusionsResponse, TimelinePauseParams,
+    TimelinePauseResponse, TimelinePurgeParams, TimelinePurgeResponse, TimelineResumeParams,
+    TimelineResumeResponse, TimelineSearchParams, TimelineSearchResponse,
     apply_storage_pressure_sample, cancel_file_jsonl_tail_watcher, cancel_reflex,
     cancel_subscription, decide_approval, decide_profile_authoring_candidate,
     disable_registry_profile, export_audit_bundle, export_profile_authoring_candidate,
@@ -45,12 +43,12 @@ use super::{
     list_approvals, list_episodes, list_local_models, list_profile_authoring_candidates,
     list_profiles, list_reflexes, list_routines, mine_and_store_routines, pause_timeline,
     prepare_activation_links, probe_local_model, purge_timeline, put_probe_rows,
-    query_audit_intelligence, query_flags, query_registry, record_replay, refresh_profile_quality,
-    register_local_model, register_reflex, remove_local_model, request_approval, resume_timeline,
-    rollback_registry_profile, run_storage_gc_once, scan_storage, scan_text_tool, search_timeline,
-    segment_episodes, start_demo_recording, stop_demo_recording, subscribe_to_events, tail_audio,
-    tool, tool_router, transcribe_audio, update_approval_toast_state, update_local_model,
-    update_routine, update_timeline_exclusions,
+    query_audit_intelligence, query_registry, refresh_profile_quality, register_local_model,
+    register_reflex, remove_local_model, request_approval, resume_timeline,
+    rollback_registry_profile, run_storage_gc_once, search_timeline, segment_episodes,
+    start_demo_recording, stop_demo_recording, subscribe_to_events, tail_audio, tool, tool_router,
+    transcribe_audio, update_approval_toast_state, update_local_model, update_routine,
+    update_timeline_exclusions,
 };
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::{Value, json};
@@ -686,29 +684,6 @@ impl SynapseService {
         )?;
         let reflex_runtime = self.reflex_runtime()?;
         export_audit_bundle(&reflex_runtime, &params.0).map(Json)
-    }
-
-    #[tool(description = "Record observations and/or events to a replay JSONL file")]
-    pub async fn replay_record(
-        &self,
-        params: Parameters<ReplayRecordParams>,
-    ) -> Result<Json<ReplayRecordResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "replay_record",
-            target = %params.0.target,
-            format = %params.0.format,
-            duration_ms = params.0.duration_ms,
-            "tool.invocation kind=replay_record"
-        );
-        self.require_m3_permissions(
-            "replay_record",
-            &crate::m3::replay::required_permissions(&params.0),
-        )?;
-        let sse_state = self.sse_state()?;
-        record_replay(self.m1_state.clone(), sse_state, &params.0)
-            .await
-            .map(Json)
     }
 
     #[tool(
@@ -1428,73 +1403,6 @@ impl SynapseService {
             );
         }
         result.map(Json)
-    }
-
-    #[tool(
-        description = "Score one text blob for prompt-injection/adversarial instruction heuristics; optionally persist source-linked flag rows"
-    )]
-    pub async fn hygiene_scan_text(
-        &self,
-        params: Parameters<HygieneScanTextParams>,
-    ) -> Result<Json<HygieneScanTextResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "hygiene_scan_text",
-            text_bytes = params.0.text.len(),
-            persist = params.0.persist,
-            "tool.invocation kind=hygiene_scan_text"
-        );
-        self.require_m3_permissions(
-            "hygiene_scan_text",
-            &crate::m3::hygiene::required_permissions_scan_text(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        scan_text_tool(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(
-        description = "Batch-scan CF_OBSERVATIONS/CF_TIMELINE text fields for prompt-injection heuristics and persist source-linked flag rows"
-    )]
-    pub async fn hygiene_scan_storage(
-        &self,
-        params: Parameters<HygieneScanStorageParams>,
-    ) -> Result<Json<HygieneScanStorageResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "hygiene_scan_storage",
-            limit_rows = params.0.limit_rows,
-            flag_limit = params.0.flag_limit,
-            has_cursor = params.0.cursor.is_some(),
-            "tool.invocation kind=hygiene_scan_storage"
-        );
-        self.require_m3_permissions(
-            "hygiene_scan_storage",
-            &crate::m3::hygiene::required_permissions_scan_storage(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        scan_storage(&runtime, &params.0).map(Json)
-    }
-
-    #[tool(description = "Query prompt-injection hygiene flag rows persisted in CF_KV")]
-    pub async fn hygiene_flags(
-        &self,
-        params: Parameters<HygieneFlagsParams>,
-    ) -> Result<Json<HygieneFlagsResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "hygiene_flags",
-            source_cf = ?params.0.source_cf,
-            source_key_hex = ?params.0.source_key_hex,
-            limit = params.0.limit,
-            has_cursor = params.0.cursor.is_some(),
-            "tool.invocation kind=hygiene_flags"
-        );
-        self.require_m3_permissions(
-            "hygiene_flags",
-            &crate::m3::hygiene::required_permissions_flags(&params.0),
-        )?;
-        let runtime = self.reflex_runtime()?;
-        query_flags(&runtime, &params.0).map(Json)
     }
 
     #[tool(

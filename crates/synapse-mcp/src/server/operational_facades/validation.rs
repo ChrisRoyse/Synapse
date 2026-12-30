@@ -5,9 +5,9 @@ use synapse_core::error_codes;
 use crate::server::ErrorData;
 
 use super::{
-    HYGIENE_TOOL, MODEL_TOOL, SETUP_TOOL, STORAGE_TOOL,
+    MODEL_TOOL, SETUP_TOOL, STORAGE_TOOL,
     types::{
-        HygieneParams, ModelParams, SetupOperation, SetupParams, StorageParams, TelemetryOperation,
+        ModelParams, SetupOperation, SetupParams, StorageParams, TelemetryOperation,
         TelemetryParams,
     },
 };
@@ -34,19 +34,6 @@ pub(super) fn validate_model_params(params: &ModelParams) -> Result<(), ErrorDat
             ("register", params.register.is_some()),
             ("update", params.update.is_some()),
             ("remove", params.remove.is_some()),
-        ],
-    )
-}
-
-pub(super) fn validate_hygiene_params(params: &HygieneParams) -> Result<(), ErrorData> {
-    validate_exact_spec(
-        HYGIENE_TOOL,
-        params.operation.as_str(),
-        &[
-            ("scan_text", params.scan_text.is_some()),
-            ("scan_storage", params.scan_storage.is_some()),
-            ("flags", params.flags.is_some()),
-            ("report", params.report.is_some()),
         ],
     )
 }

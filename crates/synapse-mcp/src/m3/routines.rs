@@ -52,7 +52,6 @@ use super::armed_routines::{
 use super::episodes::{
     decode_episode_row, hex_encode, key_after, local_day_start, next_local_day_start, now_ts_ns,
 };
-use super::hygiene::{HygieneTaintRecord, read_taint_record_from_db};
 use super::profile_authoring::{RoutineAutomationRecord, load_routine_automation_record};
 use super::{
     M3ToolStub,
@@ -978,12 +977,6 @@ pub struct RoutineListEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_mined_ts_ns: Option<u64>,
     pub updated_ts_ns: u64,
-    /// True when the hygiene cleaning path has marked this derived routine as
-    /// poisoned by a cleaned prompt-injection source row.
-    pub tainted: bool,
-    /// Exact `hygiene/taint/v1/routine/<routine_id>` ledger row, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taint: Option<HygieneTaintRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -1023,12 +1016,6 @@ pub struct RoutineInspectResponse {
     pub record: Option<RoutineRecord>,
     /// Lifecycle state, transition audit trail, and confidence history.
     pub state: RoutineStateRecord,
-    /// True when the hygiene cleaning path has marked this derived routine as
-    /// poisoned by a cleaned prompt-injection source row.
-    pub tainted: bool,
-    /// Exact `hygiene/taint/v1/routine/<routine_id>` ledger row, when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taint: Option<HygieneTaintRecord>,
     /// Automation candidate/install state written by `routine_automate` and
     /// updated by `profile_authoring_decide`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1154,9 +1141,7 @@ fn list_entry_mined(
     record: &RoutineRecord,
     state: &RoutineStateRecord,
     exists: bool,
-    taint: Option<HygieneTaintRecord>,
 ) -> RoutineListEntry {
-    let tainted = taint.is_some();
     RoutineListEntry {
         routine_id: record.routine_id.clone(),
         lifecycle: state.lifecycle,
@@ -1171,17 +1156,11 @@ fn list_entry_mined(
         occurrence_count: Some(record.occurrence_count),
         last_mined_ts_ns: state.last_mined_ts_ns.or(Some(record.ts_ns)),
         updated_ts_ns: state.updated_ts_ns,
-        tainted,
-        taint,
     }
 }
 
-fn list_entry_unmined(
-    state: &RoutineStateRecord,
-    taint: Option<HygieneTaintRecord>,
-) -> RoutineListEntry {
+fn list_entry_unmined(state: &RoutineStateRecord) -> RoutineListEntry {
     let last_point = state.confidence_history.last();
-    let tainted = taint.is_some();
     RoutineListEntry {
         routine_id: state.routine_id.clone(),
         lifecycle: state.lifecycle,
@@ -1196,8 +1175,6 @@ fn list_entry_unmined(
         occurrence_count: None,
         last_mined_ts_ns: state.last_mined_ts_ns,
         updated_ts_ns: state.updated_ts_ns,
-        tainted,
-        taint,
     }
 }
 
@@ -1253,8 +1230,7 @@ pub fn list_routines(
             Some(state) => (state.clone(), true),
             None => (synthesized_default_state(record), false),
         };
-        let taint = read_taint_record_from_db(db, "routine", routine_id)?;
-        let entry = list_entry_mined(record, &state, exists, taint);
+        let entry = list_entry_mined(record, &state, exists);
         if !lifecycle_allowed(entry.lifecycle) {
             continue;
         }
@@ -1280,8 +1256,7 @@ pub fn list_routines(
             if records.contains_key(routine_id) {
                 continue;
             }
-            let taint = read_taint_record_from_db(db, "routine", routine_id)?;
-            let entry = list_entry_unmined(state, taint);
+            let entry = list_entry_unmined(state);
             if !lifecycle_allowed(entry.lifecycle) {
                 continue;
             }
@@ -1347,8 +1322,6 @@ pub fn inspect_routine(
             )));
         }
     };
-    let taint = read_taint_record_from_db(db, "routine", &params.routine_id)?;
-    let tainted = taint.is_some();
     let automation = load_routine_automation_record(db, &params.routine_id)?;
     let armed = load_armed_routine_record(db, &params.routine_id)?;
     Ok(RoutineInspectResponse {
@@ -1357,8 +1330,6 @@ pub fn inspect_routine(
         state_row_exists,
         record,
         state,
-        tainted,
-        taint,
         automation,
         armed,
     })

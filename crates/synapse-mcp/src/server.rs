@@ -63,7 +63,7 @@ use crate::{
         SetCaptureTargetParams, SetCaptureTargetResponse, SetPerceptionModeParams,
         SetPerceptionModeResponse, SetTargetParam, SetTargetParams, SharedM1State, TargetResponse,
         TargetWire, WindowListEntry, WindowListParams, WindowListResponse,
-        apply_profile_runtime_config_in_state, build_find_input, current_input, empty_input_schema,
+        apply_profile_runtime_config_in_state, build_find_input, empty_input_schema,
         enrich_input_with_browser_ocr, enrich_input_with_cdp_for_target, find_cdp_max_nodes,
         find_snapshot_depth, match_find_input, mcp_error, observe_include, observe_input,
         populate_clipboard_summary, populate_detection_from_state, populate_fs_recent,
@@ -106,11 +106,6 @@ use crate::{
             EpisodeGetParams, EpisodeGetResponse, EpisodeListParams, EpisodeListResponse,
             EpisodeSegmentParams, EpisodeSegmentResponse, get_episode, list_episodes,
             segment_episodes,
-        },
-        hygiene::{
-            HygieneFlagsParams, HygieneFlagsResponse, HygieneScanStorageParams,
-            HygieneScanStorageResponse, HygieneScanTextParams, HygieneScanTextResponse,
-            query_flags, scan_storage, scan_text_tool,
         },
         local_models::{
             LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
@@ -155,7 +150,6 @@ use crate::{
             cancel_file_jsonl_tail_watcher, cancel_reflex, history_reflexes,
             install_file_jsonl_tail_watcher, list_reflexes, register_reflex,
         },
-        replay::{ReplayRecordParams, ReplayRecordResponse, record_replay},
         routines::{
             RoutineInspectParams, RoutineInspectResponse, RoutineListParams, RoutineListResponse,
             RoutineMineParams, RoutineMineResponse, RoutineUpdateParams, RoutineUpdateResponse,
@@ -222,7 +216,7 @@ pub(crate) mod agent_transcripts;
 pub(crate) mod ambient_agents;
 mod approval_facades;
 mod audit_context;
-mod audit_replay_facades;
+mod audit_facade;
 pub(crate) mod codex_app_server_bridge;
 pub(crate) mod command_audit;
 mod context;
@@ -244,13 +238,12 @@ mod browser_network;
 mod browser_reading;
 mod browser_storage;
 mod capture_gif;
-mod data_cleaning;
 pub(crate) mod drain;
 pub(crate) mod escalation;
 mod handler;
 mod health;
+mod injection_scan;
 pub(crate) use health::HealthParams;
-mod hygiene_report;
 mod intent_tools;
 mod lease_tools;
 mod m1_tools;
@@ -264,7 +257,6 @@ mod param_hints;
 mod permission_gate;
 pub(crate) mod permission_policy;
 mod plan_tools;
-mod reality;
 mod routine_assist_facades;
 mod routine_feedback;
 mod routine_labeling;
@@ -282,7 +274,6 @@ mod timeline_facades;
 mod timeline_query;
 mod tool_profiles;
 pub(crate) mod url_redaction;
-mod verification;
 mod workspace_blackboard;
 
 use session_registry::{SessionRegistry, SharedSessionRegistry};
@@ -1601,13 +1592,12 @@ impl SynapseService {
             + Self::agent_task_tool_router()
             + Self::agent_facade_tool_router()
             + Self::approval_facade_tool_router()
-            + Self::audit_replay_facade_tool_router()
+            + Self::audit_facade_tool_router()
             + Self::timeline_facade_tool_router()
             + Self::routine_assist_facade_tool_router()
             + Self::operational_facade_tool_router()
             + Self::workspace_blackboard_tool_router()
             + Self::target_claim_tool_router()
-            + Self::reality_tool_router()
             + Self::m3_tool_router()
             + Self::intent_tool_router()
             + Self::routine_labeling_tool_router()
@@ -1618,14 +1608,11 @@ impl SynapseService {
             + Self::timeline_digest_tool_router()
             + Self::m4_tool_router()
             + Self::notify_tool_router()
-            + Self::hygiene_report_tool_router()
-            + Self::data_cleaning_tool_router()
             + Self::permission_gate_tool_router()
             + Self::escalation_tool_router()
             + Self::background_router_tool_router()
             + Self::browser_batch_tool_router()
             + Self::capture_gif_tool_router()
-            + Self::verification_tool_router()
             + Self::browser_assert_tool_router()
             + Self::browser_clock_events_tool_router()
             + Self::browser_dialog_tool_router()

@@ -1,8 +1,8 @@
 use super::{
-    HYGIENE_SOT, MODEL_SOT, SETUP_SOT, STORAGE_SOT,
+    MODEL_SOT, SETUP_SOT, STORAGE_SOT,
     types::{
-        HygieneOperation, HygieneResponse, ModelOperation, ModelResponse, SetupOperation,
-        SetupResponse, StorageOperation, StorageResponse,
+        ModelOperation, ModelResponse, SetupOperation, SetupResponse, StorageOperation,
+        StorageResponse,
     },
 };
 pub(super) fn storage_response(
@@ -37,24 +37,6 @@ pub(super) fn model_response(
         register: None,
         update: None,
         remove: None,
-    };
-    fill(&mut response);
-    response
-}
-
-pub(super) fn hygiene_response(
-    operation: HygieneOperation,
-    readback: String,
-    fill: impl FnOnce(&mut HygieneResponse),
-) -> HygieneResponse {
-    let mut response = HygieneResponse {
-        operation,
-        source_of_truth: HYGIENE_SOT.to_owned(),
-        readback_source_of_truth: readback,
-        scan_text: None,
-        scan_storage: None,
-        flags: None,
-        report: None,
     };
     fill(&mut response);
     response

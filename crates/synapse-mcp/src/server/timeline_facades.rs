@@ -4,7 +4,6 @@ use super::{
 
 use crate::m3::{
     episodes::{EpisodeGetParams, EpisodeGetResponse, EpisodeListParams, EpisodeListResponse},
-    hygiene::{HygieneRedactParams, HygieneRedactResponse},
     timeline::{
         TimelineGetParams, TimelineGetResponse, TimelinePurgeParams, TimelinePurgeResponse,
         TimelineSearchParams, TimelineSearchResponse, TimelineStatsParams, TimelineStatsResponse,
@@ -24,8 +23,7 @@ const EPISODE_TOOL: &str = "episode";
 const PRIVACY_TOOL: &str = "privacy";
 const TIMELINE_SOURCE_OF_TRUTH: &str = "CF_TIMELINE rows + live recorder control gate";
 const EPISODE_SOURCE_OF_TRUTH: &str = "CF_EPISODES rows + CF_TIMELINE evidence refs";
-const PRIVACY_SOURCE_OF_TRUTH: &str =
-    "CF_KV timeline/control/v1 + CF_TIMELINE rows/audit rows + hygiene flag/taint rows";
+const PRIVACY_SOURCE_OF_TRUTH: &str = "CF_KV timeline/control/v1 + CF_TIMELINE rows/audit rows";
 
 /// #1516: default recent window (7 days, in ns) applied to a `timeline stats`
 /// call that supplies no time bounds. An unwindowed scan starts at the OLDEST
@@ -133,7 +131,6 @@ pub enum PrivacyOperation {
     Pause,
     Resume,
     Exclusions,
-    Redact,
     Purge,
 }
 
@@ -143,7 +140,6 @@ impl PrivacyOperation {
             Self::Pause => "pause",
             Self::Resume => "resume",
             Self::Exclusions => "exclusions",
-            Self::Redact => "redact",
             Self::Purge => "purge",
         }
     }
@@ -160,8 +156,6 @@ pub struct PrivacyParams {
     #[serde(default)]
     pub exclusions: Option<TimelineExclusionsParams>,
     #[serde(default)]
-    pub redact: Option<HygieneRedactParams>,
-    #[serde(default)]
     pub purge: Option<TimelinePurgeParams>,
 }
 
@@ -177,8 +171,6 @@ pub struct PrivacyResponse {
     pub resume: Option<TimelineResumeResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusions: Option<TimelineExclusionsResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redact: Option<HygieneRedactResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge: Option<TimelinePurgeResponse>,
 }
@@ -385,7 +377,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "Profile-gated privacy facade for timeline recorder pause/resume/exclusions plus timeline redaction/purge in the <=40 public MCP surface. operation is a strict enum; exactly one matching operation spec is accepted. Mutations require an explicit break_glass/full_capability profile and return physical CF_KV/CF_TIMELINE/hygiene readback metadata."
+        description = "Profile-gated privacy facade for timeline recorder pause/resume/exclusions plus timeline purge in the <=40 public MCP surface. operation is a strict enum; exactly one matching operation spec is accepted. Mutations require an explicit break_glass/full_capability profile and return physical CF_KV/CF_TIMELINE readback metadata."
     )]
     pub async fn privacy(
         &self,
@@ -506,37 +498,6 @@ impl SynapseService {
                     |out| out.exclusions = Some(response),
                 )))
             }
-            PrivacyOperation::Redact => {
-                let spec = params
-                    .0
-                    .redact
-                    .ok_or_else(|| missing_privacy_spec("redact"))?;
-                let source_id = redact_source_id(&spec);
-                self.require_privacy_mutation_profile(operation, &source_id, &request_context)?;
-                let response = self
-                    .timeline_redact(Parameters(spec), request_context)
-                    .await
-                    .map_err(|error| {
-                        privacy_delegate_error(
-                            operation,
-                            source_id,
-                            error,
-                            "escalate to an explicit privacy/admin profile, fix the flag selector, and inspect source rows plus hygiene taint/audit rows",
-                        )
-                    })?
-                    .0;
-                Ok(Json(privacy_response(
-                    operation,
-                    format!(
-                        "hygiene redact matched_flags={} redacted_rows={} dry_run={} audit_key={}",
-                        response.matched_flags,
-                        response.redacted_rows,
-                        response.dry_run,
-                        response.audit_key_hex.as_deref().unwrap_or("<none>")
-                    ),
-                    |out| out.redact = Some(response),
-                )))
-            }
             PrivacyOperation::Purge => {
                 let spec = params
                     .0
@@ -641,7 +602,6 @@ fn validate_privacy_facade_params(params: &PrivacyParams) -> Result<(), ErrorDat
             ("pause", params.pause.is_some()),
             ("resume", params.resume.is_some()),
             ("exclusions", params.exclusions.is_some()),
-            ("redact", params.redact.is_some()),
             ("purge", params.purge.is_some()),
         ],
     )
@@ -854,7 +814,6 @@ fn privacy_response(
         pause: None,
         resume: None,
         exclusions: None,
-        redact: None,
         purge: None,
     };
     populate(&mut response);
@@ -886,28 +845,7 @@ fn exclusions_mutates(params: &TimelineExclusionsParams) -> bool {
         || !params.remove.as_deref().unwrap_or_default().is_empty()
 }
 
-fn redact_source_id(params: &HygieneRedactParams) -> String {
-    if let Some(ids) = params.flag_ids.as_ref() {
-        return format!("flag_ids:{}", ids.len());
-    }
-    match (&params.source_cf, &params.source_key_hex, params.min_score) {
-        (Some(source_cf), Some(source_key_hex), min_score) => {
-            format!("query:{source_cf}:{source_key_hex}:min_score={min_score:?}")
-        }
-        (Some(source_cf), None, min_score) => {
-            format!("query:{source_cf}:min_score={min_score:?}")
-        }
-        (None, Some(source_key_hex), min_score) => {
-            format!("query:<missing_cf>:{source_key_hex}:min_score={min_score:?}")
-        }
-        (None, None, min_score) => format!("query:min_score={min_score:?}"),
-    }
-}
-
 fn purge_source_id(params: &TimelinePurgeParams) -> String {
-    if let Some(ids) = params.flag_ids.as_ref() {
-        return format!("flag_ids:{}", ids.len());
-    }
     if params.all {
         return "all".to_owned();
     }

@@ -3,18 +3,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::m3::{
     audit_export::{AuditExportBundleParams, AuditExportBundleResponse},
-    demo_recording::{
-        DemoRecordStartParams, DemoRecordStartResponse, DemoRecordStatusResponse,
-        DemoRecordStopParams, DemoRecordStopResponse,
-    },
     profile_registry::{AuditIntelligenceQueryParams, AuditIntelligenceQueryResponse},
-    replay::{ReplayRecordParams, ReplayRecordResponse},
 };
 use crate::server::ErrorData;
 
 use super::{
-    AUDIT_SOT, AUDIT_TOOL, DEFAULT_ARTIFACT_MAX_BYTES, DEFAULT_ARTIFACT_MAX_RECORDS,
-    DEFAULT_LIFECYCLE_LIMIT, DEFAULT_MAX_LINE_BYTES, REPLAY_SOT, REPLAY_TOOL,
+    AUDIT_SOT, AUDIT_TOOL, DEFAULT_LIFECYCLE_LIMIT, DEFAULT_MAX_LINE_BYTES,
     errors::invalid_operation,
 };
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
@@ -61,50 +55,6 @@ impl AuditOperation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ReplayOperation {
-    Record,
-    DemoStatus,
-    DemoStart,
-    DemoStop,
-    ArtifactInspect,
-}
-
-impl ReplayOperation {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Record => "record",
-            Self::DemoStatus => "demo_status",
-            Self::DemoStart => "demo_start",
-            Self::DemoStop => "demo_stop",
-            Self::ArtifactInspect => "artifact_inspect",
-        }
-    }
-
-    pub(super) fn parse(raw: &str) -> Result<Self, ErrorData> {
-        match raw {
-            "record" => Ok(Self::Record),
-            "demo_status" => Ok(Self::DemoStatus),
-            "demo_start" => Ok(Self::DemoStart),
-            "demo_stop" => Ok(Self::DemoStop),
-            "artifact_inspect" => Ok(Self::ArtifactInspect),
-            other => Err(invalid_operation(
-                REPLAY_TOOL,
-                other,
-                &[
-                    "record",
-                    "demo_status",
-                    "demo_start",
-                    "demo_stop",
-                    "artifact_inspect",
-                ],
-                REPLAY_SOT,
-            )),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuditParams {
@@ -122,23 +72,6 @@ pub struct AuditParams {
     pub export_bundle: Option<AuditExportBundleParams>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplayParams {
-    #[schemars(schema_with = "replay_operation_schema")]
-    pub operation: String,
-    #[serde(default)]
-    pub record: Option<ReplayRecordParams>,
-    #[serde(default)]
-    pub demo_status: Option<DemoStatusParams>,
-    #[serde(default)]
-    pub demo_start: Option<DemoRecordStartParams>,
-    #[serde(default)]
-    pub demo_stop: Option<DemoRecordStopParams>,
-    #[serde(default)]
-    pub artifact_inspect: Option<ReplayArtifactInspectParams>,
-}
-
 fn audit_operation_schema(_: &mut SchemaGenerator) -> Schema {
     schemars::json_schema!({
         "type": "string",
@@ -148,19 +81,6 @@ fn audit_operation_schema(_: &mut SchemaGenerator) -> Schema {
             "lifecycle_exits",
             "profile_intelligence",
             "export_bundle"
-        ]
-    })
-}
-
-fn replay_operation_schema(_: &mut SchemaGenerator) -> Schema {
-    schemars::json_schema!({
-        "type": "string",
-        "enum": [
-            "record",
-            "demo_status",
-            "demo_start",
-            "demo_stop",
-            "artifact_inspect"
         ]
     })
 }
@@ -221,25 +141,6 @@ impl Default for AuditLifecycleTailParams {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DemoStatusParams {}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplayArtifactInspectParams {
-    pub path: String,
-    #[serde(default = "default_artifact_max_bytes")]
-    #[schemars(
-        default = "default_artifact_max_bytes",
-        range(min = 1, max = 134217728)
-    )]
-    pub max_bytes: u64,
-    #[serde(default = "default_artifact_max_records")]
-    #[schemars(default = "default_artifact_max_records", range(min = 0, max = 50000))]
-    pub max_records: usize,
-}
-
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AuditResponse {
@@ -256,24 +157,6 @@ pub struct AuditResponse {
     pub profile_intelligence: Option<AuditIntelligenceQueryResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_bundle: Option<AuditExportBundleResponse>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplayResponse {
-    pub operation: ReplayOperation,
-    pub source_of_truth: String,
-    pub readback_source_of_truth: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub record: Option<ReplayRecordResponse>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub demo_status: Option<DemoRecordStatusResponse>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub demo_start: Option<DemoRecordStartResponse>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub demo_stop: Option<DemoRecordStopResponse>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub artifact_readback: Option<ReplayArtifactInspectResponse>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -367,45 +250,10 @@ pub struct AuditLifecycleRowSummary {
     pub last_tool_status: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplayArtifactInspectResponse {
-    pub path: String,
-    pub source_of_truth: String,
-    pub exists: bool,
-    pub bytes: u64,
-    pub sha256: String,
-    pub records_read: usize,
-    pub max_records: usize,
-    pub max_bytes: u64,
-    pub empty: bool,
-    pub lines: Vec<ReplayArtifactLineSummary>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReplayArtifactLineSummary {
-    pub line_no: u64,
-    pub len_bytes: u64,
-    pub sha256: String,
-    pub target: Option<String>,
-    pub record_type: Option<String>,
-    pub demo_id_present: bool,
-    pub profile_id_present: bool,
-}
-
 const fn default_lifecycle_limit() -> usize {
     DEFAULT_LIFECYCLE_LIMIT
 }
 
 const fn default_max_line_bytes() -> usize {
     DEFAULT_MAX_LINE_BYTES
-}
-
-const fn default_artifact_max_bytes() -> u64 {
-    DEFAULT_ARTIFACT_MAX_BYTES
-}
-
-const fn default_artifact_max_records() -> usize {
-    DEFAULT_ARTIFACT_MAX_RECORDS
 }
