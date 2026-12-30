@@ -1,5 +1,11 @@
 # Multi-Agent Capability Matrix
 
+> **Removed on 2026-12-29:** activity tracking (`timeline`, `episode`, `routine`, `assist`,
+> recorder, demo recording), the agent fleet (`agent`, `task`, `workspace`, `approval`,
+> `escalation`, `cost`, `model`, local agents, notifications, terminal capture) and
+> `reality`, `verification`, `replay`, `hygiene`. The surface is now 25 tools. Passages below
+> that describe those features are historical.
+
 This matrix is the checked-in closure artifact for #803 under the #717 multi-agent epic. It is not Full State Verification. D1 still requires manual MCP calls and separate Source-of-Truth reads before accepting any shipped behavior.
 
 The matrix covers the general computer-use action, perception, session, target, lease, reflex, and diagnostic MCP tools. Domain-specific profile, storage, audit-export, and replay tools are outside this matrix unless they directly own foreground, cursor, target, or background computer-control state.

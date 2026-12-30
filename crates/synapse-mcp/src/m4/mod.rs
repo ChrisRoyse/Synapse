@@ -47,13 +47,6 @@ pub(crate) const DEFAULT_LAUNCH_TIMEOUT_MS: u64 = 10_000;
 const SW_HIDE: u16 = 0;
 #[cfg(windows)]
 const SW_SHOWNOACTIVATE: u16 = 4;
-const DEFAULT_AGENT_SPAWN_WAIT_TIMEOUT_MS: u64 = 120_000;
-pub const MAX_AGENT_SPAWN_WAIT_TIMEOUT_MS: u64 = 1_800_000;
-const DEFAULT_AGENT_SPAWN_HOLD_OPEN_MS: u64 = 60_000;
-const MAX_AGENT_SPAWN_PROMPT_BYTES: usize = 128 * 1024;
-/// Upper bound on a spawn `model` id. Generous for provider/version/ARN-style
-/// ids (matches the cost table's `MODEL_PRICE_MAX_ID_CHARS`).
-const MAX_AGENT_SPAWN_MODEL_BYTES: usize = 256;
 const MAX_SHELL_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const ALLOW_SHELL_ENV: &str = "SYNAPSE_ALLOW_SHELL";
 const ALLOW_LAUNCH_ENV: &str = "SYNAPSE_ALLOW_LAUNCH";
@@ -964,543 +957,6 @@ pub struct ActLaunchParams {
 pub enum LaunchWindowState {
     Normal,
     Hidden,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ActSpawnAgentCli {
-    Codex,
-    Claude,
-    LocalModel,
-}
-
-impl ActSpawnAgentCli {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::LocalModel => "local-model",
-        }
-    }
-
-    #[must_use]
-    pub const fn is_local_model(self) -> bool {
-        matches!(self, Self::LocalModel)
-    }
-
-    #[must_use]
-    pub const fn uses_approval_gate(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ActSpawnAgentTarget {
-    Window {
-        #[schemars(range(min = 1, max = 4_294_967_295_u64))]
-        window_hwnd: i64,
-    },
-    Cdp {
-        #[schemars(range(min = 1, max = 4_294_967_295_u64))]
-        window_hwnd: i64,
-        cdp_target_id: String,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActSpawnAgentParams {
-    /// Back-compat agent selector for existing callers. New callers may use
-    /// `kind`; if both are supplied they must name the same agent kind.
-    #[serde(default)]
-    #[schemars(default)]
-    pub cli: Option<ActSpawnAgentCli>,
-    /// Agent kind to spawn. `local_model` launches the registry-backed local
-    /// model runner; `codex`/`claude` keep the existing CLI paths.
-    #[serde(default)]
-    #[schemars(default)]
-    pub kind: Option<ActSpawnAgentCli>,
-    /// Optional model id for the spawned agent (Claude `--model`, Codex
-    /// `-m/--model`). When set it is also recorded in the spawn manifest so the
-    /// transcript ingester can attribute the spawn's cost — the Codex
-    /// `exec --json` stream carries no model id, so capturing it at spawn time
-    /// is the only authoritative source (#949). Omit to use the CLI's own
-    /// configured default; the spawn is then honestly reported as the model id
-    /// the stream surfaces, or `unknown`/unpriced if none.
-    #[serde(default)]
-    #[schemars(default)]
-    pub model: Option<String>,
-    /// Local-model only: registry row name to launch through the #931 runner.
-    /// `model` is accepted as a legacy alias when `kind/cli=local_model`, but
-    /// `model_ref` is the explicit field used by templates.
-    #[serde(default)]
-    #[schemars(default)]
-    pub model_ref: Option<String>,
-    /// Work prompt for the spawned primary agent. Direct spawns require a
-    /// non-empty prompt; template spawns render this from the durable template
-    /// row. Synapse prepends a mandatory provisioning preflight that calls
-    /// health/tools through the real client MCP surface and binds the requested
-    /// target.
-    #[serde(default)]
-    #[schemars(default)]
-    pub prompt: Option<String>,
-    /// Optional per-session perception target that the spawned agent must bind
-    /// with set_target before act_spawn_agent returns success.
-    #[serde(default)]
-    #[schemars(default)]
-    pub target: Option<ActSpawnAgentTarget>,
-    /// Working directory for the primary agent. Defaults to the daemon process
-    /// current directory.
-    #[serde(default)]
-    #[schemars(default)]
-    pub working_dir: Option<String>,
-    /// Streamable HTTP MCP endpoint for the spawned agent. Defaults to the
-    /// canonical local Synapse daemon endpoint.
-    #[serde(default = "default_agent_spawn_mcp_url")]
-    #[schemars(default = "default_agent_spawn_mcp_url")]
-    pub mcp_url: String,
-    /// Time to wait for distinct MCP session/target registry readback and
-    /// task-start readiness artifact readback.
-    #[serde(default = "default_agent_spawn_wait_timeout_ms")]
-    #[schemars(
-        default = "default_agent_spawn_wait_timeout_ms",
-        range(min = 1, max = 1_800_000)
-    )]
-    pub wait_timeout_ms: u64,
-    /// Provision-only agents hold the primary process open long enough for
-    /// manual readback; task prompts may continue doing useful work during this
-    /// interval.
-    #[serde(default = "default_agent_spawn_hold_open_ms")]
-    #[schemars(default = "default_agent_spawn_hold_open_ms", range(min = 0))]
-    pub hold_open_ms: u64,
-    /// Gate spawned Claude risky tool calls through the human Approvals inbox
-    /// (#927). When true (the default) Claude uses the public
-    /// `mcp__synapse__approval` facade, which delegates to the hidden gate;
-    /// when false Claude uses `bypassPermissions` for trusted unattended automation. Local-model
-    /// workers ignore this knob: they execute autonomously after prompt/exact
-    /// contract prevalidation, with target/lease/tool-level invariants still
-    /// failing closed.
-    #[serde(default = "default_require_approval_gate")]
-    #[schemars(default = "default_require_approval_gate")]
-    pub require_approval_gate: bool,
-    /// Spawn-template provenance (#909), stamped server-side when this spawn was
-    /// rendered from an `agent_template_*` template. Never set by callers
-    /// directly — `act_spawn_agent` resolves a template into these. Recorded in
-    /// the spawn manifest, response, and session row so every run is reproducible
-    /// and the fleet is auditable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_config_hash: Option<String>,
-}
-
-/// Caller-facing input for `act_spawn_agent` (#909). Either a direct spawn (set
-/// `cli`/`kind` and the spawn fields) or a template-rendered spawn (set
-/// `template_id` and `template_params`). The two are mutually exclusive: when a
-/// template is used, the template fully defines
-/// `cli`/`kind`/`model`/`model_ref`/`prompt`/`working_dir`/`target` and supplying
-/// any of them is a loud error — an instance is rendered
-/// atomically from its versioned template, never assembled piecemeal.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActSpawnAgentRequest {
-    /// Spawn from this durable template id (see `agent_template_put`). When set,
-    /// `cli`/`model`/`prompt`/`working_dir`/`target` must be omitted.
-    #[serde(default)]
-    #[schemars(default)]
-    pub template_id: Option<String>,
-    /// Legacy field, retained for contract stability and ignored: templates are
-    /// no longer versioned, so a spawn always renders from the current row.
-    #[serde(default)]
-    #[schemars(default)]
-    pub template_version: Option<u32>,
-    /// Legacy field, retained for contract stability and ignored: a template's
-    /// prompt is used verbatim (no `${slot}` substitution), so no params apply.
-    #[serde(default)]
-    #[schemars(default)]
-    pub template_params: BTreeMap<String, String>,
-    /// Direct-spawn agent CLI. Required when `template_id` is omitted; must be
-    /// omitted when `template_id` is set (the template supplies the kind).
-    #[serde(default)]
-    #[schemars(default)]
-    pub cli: Option<ActSpawnAgentCli>,
-    /// Direct-spawn agent kind. Back-compat alias for `cli`; if both are set
-    /// they must match. Must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub kind: Option<ActSpawnAgentCli>,
-    /// Direct-spawn model. Must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub model: Option<String>,
-    /// Direct-spawn local-model registry row. Valid only with
-    /// `kind=local_model`; must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub model_ref: Option<String>,
-    /// Direct-spawn work prompt. Required and non-empty when `template_id` is
-    /// omitted; must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub prompt: Option<String>,
-    /// Direct-spawn perception target. Must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub target: Option<ActSpawnAgentTarget>,
-    /// Direct-spawn working directory. Must be omitted when `template_id` is set.
-    #[serde(default)]
-    #[schemars(default)]
-    pub working_dir: Option<String>,
-    /// Streamable HTTP MCP endpoint for the spawned agent. Applies to both
-    /// direct and template spawns (a runtime knob, not template config).
-    #[serde(default = "default_agent_spawn_mcp_url")]
-    #[schemars(default = "default_agent_spawn_mcp_url")]
-    pub mcp_url: String,
-    /// Readback wait budget. Runtime knob; applies to both spawn modes.
-    #[serde(default = "default_agent_spawn_wait_timeout_ms")]
-    #[schemars(
-        default = "default_agent_spawn_wait_timeout_ms",
-        range(min = 1, max = 1_800_000)
-    )]
-    pub wait_timeout_ms: u64,
-    /// Provision-only hold-open interval. Runtime knob; applies to both modes.
-    #[serde(default = "default_agent_spawn_hold_open_ms")]
-    #[schemars(default = "default_agent_spawn_hold_open_ms", range(min = 0))]
-    pub hold_open_ms: u64,
-    /// Route the spawned agent's risky tool calls through the human Approvals
-    /// inbox (#927). Defaults true; a runtime safety knob applied to both
-    /// direct and template spawns (not template config). Only affects Claude.
-    #[serde(default = "default_require_approval_gate")]
-    #[schemars(default = "default_require_approval_gate")]
-    pub require_approval_gate: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AgentSpawnTaskStartedParams {
-    /// Spawn id issued by `act_spawn_agent`. The MCP request's real
-    /// `Mcp-Session-Id` header supplies the session id; callers cannot provide
-    /// or spoof it.
-    pub spawn_id: String,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AgentSpawnTaskStartedResponse {
-    pub ok: bool,
-    pub spawn_id: String,
-    pub session_id: String,
-    pub cli: ActSpawnAgentCli,
-    pub task_started_path: String,
-    pub started_at_unix_ms: u64,
-    pub readiness_source: String,
-    pub artifact: Value,
-}
-
-fn default_task_readiness_source() -> String {
-    "task_start_artifact".to_owned()
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActSpawnAgentResponse {
-    pub spawn_id: String,
-    pub cli: ActSpawnAgentCli,
-    pub kind: ActSpawnAgentCli,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_ref: Option<String>,
-    pub launcher_process_id: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_process_id: Option<u32>,
-    pub session_id: String,
-    pub mcp_url: String,
-    pub working_dir: String,
-    pub launch_target: String,
-    pub launch_target_source: String,
-    pub launched_at_unix_ms: u64,
-    pub registered_at_unix_ms: u64,
-    pub task_started_at_unix_ms: u64,
-    /// How task-start readiness was proven: current spawns use
-    /// `agent_spawn_task_started_tool` (the agent called the daemon MCP
-    /// readiness tool, which wrote the artifact from the real request session).
-    /// `task_start_artifact` is retained only for older spawn-dir readback.
-    #[serde(default = "default_task_readiness_source")]
-    pub task_readiness_source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<ActSpawnAgentTarget>,
-    /// Spawn-template provenance (#909): present when this spawn was rendered
-    /// from a template. The exact `(id, version, config_hash)` the run used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template_config_hash: Option<String>,
-    pub log_paths: ActSpawnAgentLogPaths,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ActSpawnAgentLogPaths {
-    pub log_dir: String,
-    pub prompt_path: String,
-    pub stdout_path: String,
-    pub stderr_path: String,
-    pub final_message_path: String,
-    pub completion_status_path: String,
-    pub task_started_path: String,
-    /// Legacy compatibility path. Current Claude/Codex spawned-agent readiness
-    /// does not materialize this helper; readiness must go through
-    /// `agent operation=task_started`.
-    pub task_started_script_path: String,
-    pub terminal_asciicast_path: String,
-    pub terminal_capture_status_path: String,
-    pub terminal_final_screen_path: String,
-    pub terminal_input_audit_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub debug_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp_config_path: Option<String>,
-    /// Claude only: generated `--settings` file that wires the CLI's HTTP
-    /// hooks to the daemon's `/agent-events` push-telemetry ingress (#899).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook_settings_path: Option<String>,
-    /// Codex only: generated `notify` PowerShell script that POSTs
-    /// turn-complete events to the same ingress (#899).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify_script_path: Option<String>,
-    /// Codex only: generated app-server runner script used when spawning Codex
-    /// through the interruptible `turn/start` protocol (#958).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_app_server_runner_path: Option<String>,
-    /// Codex only: control artifact containing endpoint/thread/turn ids for
-    /// `agent_interrupt` to call real `turn/interrupt` (#958).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_app_server_control_path: Option<String>,
-    /// Codex only: JSON-RPC event stream from the app-server connection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_app_server_events_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_app_server_stdout_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_app_server_stderr_path: Option<String>,
-    /// Local-model only: marker/config file written by the #931 runner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_model_runner_path: Option<String>,
-}
-
-#[must_use]
-pub fn default_agent_spawn_mcp_url() -> String {
-    "http://127.0.0.1:7700/mcp".to_owned()
-}
-
-#[must_use]
-pub const fn default_agent_spawn_wait_timeout_ms() -> u64 {
-    DEFAULT_AGENT_SPAWN_WAIT_TIMEOUT_MS
-}
-
-#[must_use]
-pub const fn default_agent_spawn_hold_open_ms() -> u64 {
-    DEFAULT_AGENT_SPAWN_HOLD_OPEN_MS
-}
-
-/// Approval gating is on by default for spawned agents with a supported bridge.
-pub const fn default_require_approval_gate() -> bool {
-    true
-}
-
-pub fn validate_agent_spawn_params(params: &ActSpawnAgentParams) -> Result<(), ErrorData> {
-    let agent_kind = params.effective_cli()?;
-    if params.mcp_url.trim().is_empty() {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent mcp_url must not be empty",
-        ));
-    }
-    if params.mcp_url.len() > 2_048 {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent mcp_url must be <= 2048 bytes",
-        ));
-    }
-    if params.mcp_url.chars().any(char::is_whitespace) {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent mcp_url must not contain whitespace",
-        ));
-    }
-    if !(params.mcp_url.starts_with("http://") || params.mcp_url.starts_with("https://")) {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent mcp_url must be an http:// or https:// URL",
-        ));
-    }
-    if params.wait_timeout_ms == 0 {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent wait_timeout_ms must be >= 1",
-        ));
-    }
-    if params.wait_timeout_ms > MAX_AGENT_SPAWN_WAIT_TIMEOUT_MS {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            format!("act_spawn_agent wait_timeout_ms must be <= {MAX_AGENT_SPAWN_WAIT_TIMEOUT_MS}"),
-        ));
-    }
-    let prompt_missing_or_blank = params
-        .prompt
-        .as_deref()
-        .is_none_or(|prompt| prompt.trim().is_empty());
-    if agent_kind.is_local_model() && prompt_missing_or_blank {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent local_model prompt must not be empty",
-        ));
-    }
-    if params.template_id.is_none() && prompt_missing_or_blank {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent direct spawn prompt must not be empty",
-        ));
-    }
-    if let Some(prompt) = &params.prompt {
-        if prompt.len() > MAX_AGENT_SPAWN_PROMPT_BYTES {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                format!("act_spawn_agent prompt must be <= {MAX_AGENT_SPAWN_PROMPT_BYTES} bytes"),
-            ));
-        }
-    }
-    if let Some(working_dir) = &params.working_dir {
-        if working_dir.trim().is_empty() {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent working_dir must not be empty",
-            ));
-        }
-    }
-    if let Some(model) = &params.model {
-        if model.trim().is_empty() {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent model must not be empty when provided",
-            ));
-        }
-        if model.len() > MAX_AGENT_SPAWN_MODEL_BYTES {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                format!("act_spawn_agent model must be <= {MAX_AGENT_SPAWN_MODEL_BYTES} bytes"),
-            ));
-        }
-        // Provider CLI model ids are passed as a single argv element; reject
-        // whitespace/control characters so they cannot smuggle extra
-        // arguments. Local-model registry refs may contain spaces and are
-        // passed quoted through PowerShell, so they use model_ref validation.
-        if !agent_kind.is_local_model()
-            && model
-                .chars()
-                .any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent model must not contain whitespace or control characters",
-            ));
-        }
-    }
-    if let Some(model_ref) = &params.model_ref {
-        validate_local_model_ref(model_ref)?;
-    }
-    if agent_kind.is_local_model() {
-        let model_ref = params.local_model_ref().ok_or_else(|| {
-            mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent local_model requires model_ref",
-            )
-        })?;
-        validate_local_model_ref(model_ref)?;
-    } else if params.model_ref.is_some() {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent model_ref is only valid when kind is local_model",
-        ));
-    }
-    if let Some(target) = &params.target {
-        let window_hwnd = match target {
-            ActSpawnAgentTarget::Window { window_hwnd }
-            | ActSpawnAgentTarget::Cdp { window_hwnd, .. } => *window_hwnd,
-        };
-        crate::m1::validate_window_hwnd_shape("act_spawn_agent", window_hwnd)?;
-    }
-    if let Some(ActSpawnAgentTarget::Cdp { cdp_target_id, .. }) = &params.target {
-        if cdp_target_id.trim().is_empty()
-            || !cdp_target_id.chars().all(|ch| ('!'..='~').contains(&ch))
-        {
-            return Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent cdp_target_id must contain only visible ASCII characters",
-            ));
-        }
-    }
-    Ok(())
-}
-
-impl ActSpawnAgentParams {
-    pub fn effective_cli(&self) -> Result<ActSpawnAgentCli, ErrorData> {
-        match (self.cli, self.kind) {
-            (Some(cli), Some(kind)) if cli != kind => Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent cli and kind must match when both are supplied",
-            )),
-            (Some(cli), _) | (_, Some(cli)) => Ok(cli),
-            (None, None) => Err(mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                "act_spawn_agent requires cli or kind",
-            )),
-        }
-    }
-
-    pub fn local_model_ref(&self) -> Option<&str> {
-        self.model_ref
-            .as_deref()
-            .or_else(|| self.model.as_deref())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    }
-
-    pub fn model_for_spawn_manifest(&self, agent_kind: ActSpawnAgentCli) -> Option<&str> {
-        if agent_kind.is_local_model() {
-            self.local_model_ref()
-        } else {
-            self.model.as_deref()
-        }
-    }
-}
-
-fn validate_local_model_ref(model_ref: &str) -> Result<(), ErrorData> {
-    let trimmed = model_ref.trim();
-    if trimmed.is_empty() {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent model_ref must not be empty",
-        ));
-    }
-    if trimmed.chars().count() > 100 {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent model_ref must be at most 100 characters",
-        ));
-    }
-    if trimmed.chars().any(char::is_control) {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "act_spawn_agent model_ref must not contain control characters",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -9322,21 +8778,6 @@ fn launch_environment_block(params: &ActLaunchParams) -> Result<Vec<u16>, ErrorD
     Ok(block)
 }
 
-pub(crate) fn launch_child_environment(
-    params: &ActLaunchParams,
-    surface: &'static str,
-) -> Result<BTreeMap<String, String>, ErrorData> {
-    let mut env = child_base_environment();
-    ensure_child_temp_environment(&mut env);
-    validate_child_base_environment(&env, surface)?;
-    for (key, value) in &params.env {
-        #[cfg(windows)]
-        validate_launch_environment_entry(key, value)?;
-        env.insert(key.to_ascii_uppercase(), (key.clone(), value.clone()));
-    }
-    Ok(env.into_values().collect())
-}
-
 fn child_base_environment() -> BTreeMap<String, (String, String)> {
     let mut env: BTreeMap<String, (String, String)> = BTreeMap::new();
     for key in PROCESS_BASE_ENV_KEYS {
@@ -16498,10 +15939,6 @@ pub(crate) fn wait_for_owned_process_tree_exit(
     wait_for_shell_job_process_tree_exit(process_ids, timeout)
 }
 
-pub(crate) fn process_exists(pid: u32) -> bool {
-    owned_live_process_ids(&[pid]).contains(&pid)
-}
-
 pub fn terminate_owned_process_tree(pid: u32) -> OwnedProcessTerminationReadback {
     let process_ids = shell_job_process_tree_ids(pid);
     let live_process_ids_before = shell_job_live_process_ids(&process_ids);
@@ -16596,259 +16033,6 @@ pub(crate) fn terminate_owned_process_ids(process_ids: &[u32]) -> OwnedProcessTe
 // approach PsSuspend and py-spy use. Each suspend increments a per-thread
 // suspend count, so N suspends require N resumes — `agent_pause` therefore
 // reads the physical suspend state back and refuses to stack suspends.
-
-/// Physical suspend-state of one process, read from the OS thread table — the
-/// source of truth for "is it actually frozen". A fully-suspended process has
-/// `total_threads > 0` and `suspended_threads == total_threads`.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessSuspendState {
-    pub pid: u32,
-    pub total_threads: u32,
-    pub suspended_threads: u32,
-    pub fully_suspended: bool,
-}
-
-/// One pid that an Nt(Suspend|Resume)Process call could not be applied to.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProcessControlFailure {
-    pub pid: u32,
-    pub reason: String,
-}
-
-/// Readback for a suspend/resume sweep over an owned process tree. `states_after`
-/// is the physical thread-table readback taken AFTER the operation.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OwnedProcessSuspendReadback {
-    pub process_ids: Vec<u32>,
-    pub live_process_ids: Vec<u32>,
-    /// Pids the Nt(Suspend|Resume)Process call returned success for.
-    pub applied_process_ids: Vec<u32>,
-    /// Pids the call could not be applied to, each with its reason.
-    pub failed: Vec<ProcessControlFailure>,
-    /// Physical per-process thread suspend-state after the operation (the SoT).
-    pub states_after: Vec<ProcessSuspendState>,
-    /// True iff every live process in the tree is fully suspended.
-    pub all_suspended: bool,
-    /// True iff every live process in the tree has zero suspended threads.
-    pub all_running: bool,
-}
-
-fn summarize_suspend_readback(
-    process_ids: Vec<u32>,
-    live_process_ids: Vec<u32>,
-    applied_process_ids: Vec<u32>,
-    failed: Vec<ProcessControlFailure>,
-) -> OwnedProcessSuspendReadback {
-    let states_after = process_tree_suspend_state(&live_process_ids);
-    let all_suspended =
-        !states_after.is_empty() && states_after.iter().all(|state| state.fully_suspended);
-    let all_running = states_after
-        .iter()
-        .all(|state| state.suspended_threads == 0);
-    OwnedProcessSuspendReadback {
-        process_ids,
-        live_process_ids,
-        applied_process_ids,
-        failed,
-        states_after,
-        all_suspended,
-        all_running,
-    }
-}
-
-/// Suspends the given owned process ids (the caller's already-resolved tree).
-pub(crate) fn suspend_owned_process_ids(process_ids: &[u32]) -> OwnedProcessSuspendReadback {
-    let live_process_ids = shell_job_live_process_ids(process_ids);
-    let (applied, failed) = set_process_tree_suspended_platform(&live_process_ids, true);
-    summarize_suspend_readback(process_ids.to_vec(), live_process_ids, applied, failed)
-}
-
-/// Resumes the given owned process ids (the caller's already-resolved tree).
-pub(crate) fn resume_owned_process_ids(process_ids: &[u32]) -> OwnedProcessSuspendReadback {
-    let live_process_ids = shell_job_live_process_ids(process_ids);
-    let (applied, failed) = set_process_tree_suspended_platform(&live_process_ids, false);
-    summarize_suspend_readback(process_ids.to_vec(), live_process_ids, applied, failed)
-}
-
-/// Reads the physical suspend state of each pid from the OS thread table.
-pub(crate) fn process_tree_suspend_state(process_ids: &[u32]) -> Vec<ProcessSuspendState> {
-    process_tree_suspend_state_platform(process_ids)
-}
-
-#[cfg(windows)]
-fn set_process_tree_suspended_platform(
-    live_process_ids: &[u32],
-    suspend: bool,
-) -> (Vec<u32>, Vec<ProcessControlFailure>) {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
-
-    // Undocumented but stable ntdll process-wide suspend/resume. Exported from
-    // ntdll on every supported Windows; linked directly the way py-spy does.
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtSuspendProcess(handle: HANDLE) -> i32;
-        fn NtResumeProcess(handle: HANDLE) -> i32;
-    }
-
-    let mut applied = Vec::new();
-    let mut failed = Vec::new();
-    for &pid in live_process_ids {
-        let handle = match unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, pid) } {
-            Ok(handle) => handle,
-            Err(error) => {
-                failed.push(ProcessControlFailure {
-                    pid,
-                    reason: format!("OpenProcess(PROCESS_SUSPEND_RESUME) failed: {error}"),
-                });
-                continue;
-            }
-        };
-        // NTSTATUS: negative values are errors; 0 (STATUS_SUCCESS) is success.
-        let status = if suspend {
-            unsafe { NtSuspendProcess(handle) }
-        } else {
-            unsafe { NtResumeProcess(handle) }
-        };
-        let _ = unsafe { CloseHandle(handle) };
-        if status < 0 {
-            failed.push(ProcessControlFailure {
-                pid,
-                reason: format!(
-                    "{} returned NTSTATUS 0x{status:08x}",
-                    if suspend {
-                        "NtSuspendProcess"
-                    } else {
-                        "NtResumeProcess"
-                    }
-                ),
-            });
-        } else {
-            applied.push(pid);
-        }
-    }
-    (applied, failed)
-}
-
-/// Reads each pid's thread suspend state by a NET-ZERO probe: `SuspendThread`
-/// returns the suspend count *before* it increments, so we suspend then
-/// immediately resume each thread, leaving the count unchanged while learning
-/// whether it was already suspended (returned count >= 1). Lower UB risk than
-/// hand-walking `NtQuerySystemInformation` buffers, and still a real read of OS
-/// state. Safe because we only ever touch pids inside an owned agent tree.
-#[cfg(windows)]
-fn process_tree_suspend_state_platform(process_ids: &[u32]) -> Vec<ProcessSuspendState> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
-    use windows::Win32::System::Threading::{
-        OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
-    };
-
-    let mut states: Vec<ProcessSuspendState> = process_ids
-        .iter()
-        .map(|&pid| ProcessSuspendState {
-            pid,
-            total_threads: 0,
-            suspended_threads: 0,
-            fully_suspended: false,
-        })
-        .collect();
-    if states.is_empty() {
-        return states;
-    }
-
-    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) } {
-        Ok(snapshot) => snapshot,
-        Err(_) => return states,
-    };
-    let mut entry = THREADENTRY32 {
-        dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
-        ..Default::default()
-    };
-    if unsafe { Thread32First(snapshot, &mut entry) }.is_ok() {
-        loop {
-            let owner = entry.th32OwnerProcessID;
-            if let Some(state) = states.iter_mut().find(|state| state.pid == owner) {
-                state.total_threads = state.total_threads.saturating_add(1);
-                if let Ok(thread) =
-                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
-                {
-                    // Net-zero probe: previous count = value returned by SuspendThread.
-                    let previous = unsafe { SuspendThread(thread) };
-                    if previous != u32::MAX {
-                        let _ = unsafe { ResumeThread(thread) };
-                        if previous >= 1 {
-                            state.suspended_threads = state.suspended_threads.saturating_add(1);
-                        }
-                    }
-                    let _ = unsafe { CloseHandle(thread) };
-                }
-            }
-            entry = THREADENTRY32 {
-                dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
-                ..Default::default()
-            };
-            if unsafe { Thread32Next(snapshot, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-    let _ = unsafe { CloseHandle(snapshot) };
-
-    for state in &mut states {
-        state.fully_suspended =
-            state.total_threads > 0 && state.suspended_threads == state.total_threads;
-    }
-    states
-}
-
-#[cfg(not(windows))]
-fn set_process_tree_suspended_platform(
-    live_process_ids: &[u32],
-    suspend: bool,
-) -> (Vec<u32>, Vec<ProcessControlFailure>) {
-    let signal = if suspend { "-STOP" } else { "-CONT" };
-    let mut applied = Vec::new();
-    let mut failed = Vec::new();
-    for &pid in live_process_ids {
-        match StdCommand::new("kill")
-            .args([signal, &pid.to_string()])
-            .output()
-        {
-            Ok(output) if output.status.success() => applied.push(pid),
-            Ok(output) => failed.push(ProcessControlFailure {
-                pid,
-                reason: format!("kill {signal} exited {:?}", output.status.code()),
-            }),
-            Err(error) => failed.push(ProcessControlFailure {
-                pid,
-                reason: format!("kill {signal} spawn failed: {error}"),
-            }),
-        }
-    }
-    (applied, failed)
-}
-
-#[cfg(not(windows))]
-fn process_tree_suspend_state_platform(process_ids: &[u32]) -> Vec<ProcessSuspendState> {
-    // Non-Windows builds exist only for unit-testable host portability; the
-    // owned-PTY/agent fleet runs on Windows. Report unknown thread counts
-    // rather than fabricate a suspend state.
-    process_ids
-        .iter()
-        .map(|&pid| ProcessSuspendState {
-            pid,
-            total_threads: 0,
-            suspended_threads: 0,
-            fully_suspended: false,
-        })
-        .collect()
-}
 
 fn terminate_shell_job_process_tree(
     expected_root: &ActRunShellLocalProcessIdentity,
@@ -16966,6 +16150,108 @@ fn capture_local_process_identity(pid: u32) -> Result<ActRunShellLocalProcessIde
         start_time: process.start_time(),
         start_time_source: "sysinfo_process_start_time".to_owned(),
     })
+}
+
+/// Physical suspend-state of one process, read from the OS thread table — the
+/// source of truth for "is it actually frozen". A fully-suspended process has
+/// `total_threads > 0` and `suspended_threads == total_threads`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessSuspendState {
+    pub pid: u32,
+    pub total_threads: u32,
+    pub suspended_threads: u32,
+    pub fully_suspended: bool,
+}
+
+/// Reads each pid's thread suspend state by a NET-ZERO probe: `SuspendThread`
+/// returns the suspend count *before* it increments, so we suspend then
+/// immediately resume each thread, leaving the count unchanged while learning
+/// whether it was already suspended (returned count >= 1). Lower UB risk than
+/// hand-walking `NtQuerySystemInformation` buffers, and still a real read of OS
+/// state. Safe because we only ever touch pids inside an owned agent tree.
+#[cfg(windows)]
+fn process_tree_suspend_state_platform(process_ids: &[u32]) -> Vec<ProcessSuspendState> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows::Win32::System::Threading::{
+        OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
+    };
+
+    let mut states: Vec<ProcessSuspendState> = process_ids
+        .iter()
+        .map(|&pid| ProcessSuspendState {
+            pid,
+            total_threads: 0,
+            suspended_threads: 0,
+            fully_suspended: false,
+        })
+        .collect();
+    if states.is_empty() {
+        return states;
+    }
+
+    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) } {
+        Ok(snapshot) => snapshot,
+        Err(_) => return states,
+    };
+    let mut entry = THREADENTRY32 {
+        dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
+        ..Default::default()
+    };
+    if unsafe { Thread32First(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let owner = entry.th32OwnerProcessID;
+            if let Some(state) = states.iter_mut().find(|state| state.pid == owner) {
+                state.total_threads = state.total_threads.saturating_add(1);
+                if let Ok(thread) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+                {
+                    // Net-zero probe: previous count = value returned by SuspendThread.
+                    let previous = unsafe { SuspendThread(thread) };
+                    if previous != u32::MAX {
+                        let _ = unsafe { ResumeThread(thread) };
+                        if previous >= 1 {
+                            state.suspended_threads = state.suspended_threads.saturating_add(1);
+                        }
+                    }
+                    let _ = unsafe { CloseHandle(thread) };
+                }
+            }
+            entry = THREADENTRY32 {
+                dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
+                ..Default::default()
+            };
+            if unsafe { Thread32Next(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+
+    for state in &mut states {
+        state.fully_suspended =
+            state.total_threads > 0 && state.suspended_threads == state.total_threads;
+    }
+    states
+}
+
+#[cfg(not(windows))]
+fn process_tree_suspend_state_platform(process_ids: &[u32]) -> Vec<ProcessSuspendState> {
+    // Non-Windows builds exist only for unit-testable host portability; the
+    // owned-PTY/agent fleet runs on Windows. Report unknown thread counts
+    // rather than fabricate a suspend state.
+    process_ids
+        .iter()
+        .map(|&pid| ProcessSuspendState {
+            pid,
+            total_threads: 0,
+            suspended_threads: 0,
+            fully_suspended: false,
+        })
+        .collect()
 }
 
 #[cfg(windows)]

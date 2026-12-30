@@ -839,12 +839,6 @@ pub(crate) fn current_paths() -> Option<DaemonLifecyclePaths> {
     guard.as_ref().map(|state| state.paths.clone())
 }
 
-pub(crate) fn current_run_id() -> Option<String> {
-    let slot = state_slot();
-    let guard = slot.lock().ok()?;
-    guard.as_ref().map(|state| state.run.run_id.clone())
-}
-
 pub(crate) fn recent_tool_usage(max_rows: usize, max_aggregates: usize) -> ToolUsageTelemetry {
     let Some(paths) = current_paths() else {
         return ToolUsageTelemetry {

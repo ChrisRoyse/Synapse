@@ -57,14 +57,7 @@ pub(crate) const PUBLIC_TOOL_NAMES: &[&str] = &[
     "browser_capture",
     "browser_storage",
     "browser_debugger",
-    "workspace",
-    "agent",
-    "task",
-    "approval",
-    "escalation",
     "storage",
-    "model",
-    "cost",
     "audit",
     "privacy",
     "setup",
@@ -87,35 +80,8 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "act_scroll",
     "act_set_field_text",
     "act_set_value",
-    "act_spawn_agent",
     "act_stroke",
     "act_type",
-    "agent_ask_operator",
-    "agent_inbox",
-    "agent_interrupt",
-    "agent_kill",
-    "agent_pause",
-    "agent_cost",
-    "agent_cost_price_delete",
-    "agent_cost_price_list",
-    "agent_cost_price_put",
-    "agent_query",
-    "agent_receipts",
-    "agent_respawn",
-    "agent_resume",
-    "agent_send",
-    "agent_send_broadcast",
-    "agent_stats",
-    "agent_steer",
-    "agent_template_delete",
-    "agent_template_get",
-    "agent_template_list",
-    "agent_template_put",
-    "agent_wait",
-    "approval_decide",
-    "approval_gate",
-    "approval_list",
-    "approval_request",
     "audit_export_bundle",
     "audit_intelligence_query",
     "browser_screenshot",
@@ -128,17 +94,8 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "cdp_open_tab",
     "cdp_target_info",
     "clear_target",
-    "escalation_ack",
-    "escalation_config_get",
-    "escalation_config_set",
-    "escalation_list",
     "get_target",
     "hidden_desktop_pip_frame",
-    "local_model_list",
-    "local_model_probe",
-    "local_model_register",
-    "local_model_remove",
-    "local_model_update",
     "profile_authoring_generate",
     "profile_authoring_inspect",
     "profile_authoring_list",
@@ -148,15 +105,6 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "storage_inspect",
     "storage_pressure_sample",
     "storage_put_probe_rows",
-    "task_cancel",
-    "task_claim",
-    "task_create",
-    "task_dispatch_once",
-    "task_get",
-    "task_list",
-    "task_next",
-    "task_reconcile",
-    "task_update",
     "target_act",
     "target_claim",
     "target_claim_adopt",
@@ -166,10 +114,6 @@ const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
     "tool_profile_set",
     "tool_profile_status",
     "window_list",
-    "workspace_get",
-    "workspace_list",
-    "workspace_put",
-    "workspace_subscribe",
 ];
 
 /// Sentinel `operation_enum` for flat, single-purpose facades that expose NO
@@ -968,437 +912,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
         ],
     ),
     facade_contract(
-        "workspace",
-        "WorkspaceOperation",
-        "CF_KV workspace-blackboard exact rows",
-        &[
-            op(
-                "get",
-                false,
-                false,
-                "CF_KV workspace-blackboard exact row",
-                None,
-                "WORKSPACE_KEY_ABSENT",
-                "read the exact run/key row and handle absent rows explicitly",
-            ),
-            op(
-                "put",
-                true,
-                false,
-                "CF_KV workspace-blackboard exact row",
-                Some("CF_KV exact row readback with value hash/version"),
-                error_codes::STORAGE_WRITE_FAILED,
-                "retry with the observed expected_version or correct the key/value",
-            ),
-            op(
-                "list",
-                false,
-                false,
-                "CF_KV workspace-blackboard run/prefix scan",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "provide a valid run_id/prefix/limit and inspect corrupt_rows_skipped",
-            ),
-            op(
-                "subscribe",
-                true,
-                false,
-                "SSE subscription registry + workspace.put event stream",
-                Some("subscription id + SSE registry readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "provide a non-empty prefix and read the returned subscription_id",
-            ),
-            op(
-                "exists",
-                false,
-                false,
-                "CF_KV workspace-blackboard exact row or absent readback",
-                None,
-                "WORKSPACE_KEY_ABSENT",
-                "use exists to distinguish absent user keys from storage failures",
-            ),
-            op(
-                "delete",
-                true,
-                false,
-                "CF_KV workspace-blackboard exact row",
-                Some("pre-delete row hash/version or corrupt hash + post-delete absent readback"),
-                error_codes::STORAGE_WRITE_FAILED,
-                "read the row version or corrupt hash, pass the matching guard, then verify the row is absent",
-            ),
-            op(
-                "wait",
-                false,
-                false,
-                "CF_KV workspace-blackboard exact row polled until present or timeout",
-                None,
-                "WORKSPACE_WAIT_TIMEOUT",
-                "increase timeout_ms or ensure a peer publishes the key with workspace put",
-            ),
-        ],
-    ),
-    facade_contract(
-        "agent",
-        "AgentOperation",
-        "%LOCALAPPDATA%\\synapse\\agent-spawns + CF_AGENT_EVENTS/CF_AGENT_TRANSCRIPTS + CF_KV mailbox/template rows",
-        &[
-            op(
-                "spawn",
-                true,
-                false,
-                "agent spawn directory + session registry + CF_AGENT_EVENTS",
-                Some("spawned agent directory, readiness artifact, session row, and event rows"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "fix the direct spawn/template request and inspect the spawn artifacts before retrying",
-            ),
-            op(
-                "query",
-                false,
-                false,
-                "CF_AGENT_EVENTS + CF_AGENT_TRANSCRIPTS scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide a real MCP session id or agent-spawn id and inspect scan_readback",
-            ),
-            op(
-                "send",
-                true,
-                false,
-                "CF_KV mailbox row",
-                Some("mailbox row readback with row key/length/hash"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "resolve the recipient to a live MCP session and inspect the mailbox row",
-            ),
-            op(
-                "inbox",
-                true,
-                false,
-                "CF_KV mailbox scan",
-                Some("returned/deleted mailbox rows"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect this session's mailbox rows and retry with a valid filter",
-            ),
-            op(
-                "wait",
-                false,
-                false,
-                "CF_KV mailbox wait/read scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect timeout_ms and mailbox rows before retrying",
-            ),
-            op(
-                "broadcast",
-                true,
-                false,
-                "CF_KV mailbox rows per recipient",
-                Some("per-recipient delivered/skipped row readbacks"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect resolved recipients and per-recipient outcomes",
-            ),
-            op(
-                "receipts",
-                true,
-                false,
-                "CF_KV receipt-box rows",
-                Some("returned/deleted receipt rows"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect this session's receipt rows before retrying",
-            ),
-            op(
-                "stats",
-                false,
-                false,
-                "CF_AGENT_EVENTS budget-guarded stats scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect scan bounds and group_by before retrying",
-            ),
-            op(
-                "template_put",
-                true,
-                false,
-                "CF_KV agent template rows",
-                Some("template row key/length/hash readbacks"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "fix template_id/model/prompt and inspect written template rows",
-            ),
-            op(
-                "template_get",
-                false,
-                false,
-                "CF_KV agent template row",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide an existing template_id",
-            ),
-            op(
-                "template_list",
-                false,
-                false,
-                "CF_KV agent template prefix scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect the template prefix scan limit",
-            ),
-            op(
-                "template_delete",
-                true,
-                false,
-                "CF_KV agent template row",
-                Some("deleted template row key"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide an existing template_id and verify the row is absent after delete",
-            ),
-            op(
-                "task_started",
-                true,
-                false,
-                "%LOCALAPPDATA%\\synapse\\agent-spawns task-started.json + MCP session id",
-                Some("task-started artifact path/session/readiness source"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide the daemon-issued spawn_id from the spawned MCP session",
-            ),
-            op(
-                "interrupt",
-                true,
-                false,
-                "agent clean-channel outcomes + process table readback",
-                Some("per-channel delivery/process readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect channel outcomes and process state",
-            ),
-            op(
-                "kill",
-                true,
-                false,
-                "agent process tree + CF_AGENT_EVENTS",
-                Some("before/after process table readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect process readback and killed event rows",
-            ),
-            op(
-                "steer",
-                true,
-                false,
-                "agent clean-channel outcomes + mailbox/receipt rows",
-                Some("per-channel delivery readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect steering channels and receipt/mailbox rows",
-            ),
-            op(
-                "pause",
-                true,
-                false,
-                "agent process/thread table readback",
-                Some("thread suspension readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect per-process thread suspension state",
-            ),
-            op(
-                "resume",
-                true,
-                false,
-                "agent process/thread table readback",
-                Some("thread resume readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect per-process thread running state",
-            ),
-            op(
-                "respawn",
-                true,
-                false,
-                "prior spawn manifest + new spawn directory + lineage event rows",
-                Some("new spawn directory/session/readiness readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect the prior spawn manifest and new spawn artifacts",
-            ),
-        ],
-    ),
-    facade_contract(
-        "task",
-        "TaskOperation",
-        "CF_KV agent task rows + task event/readback rows",
-        &[
-            op(
-                "create",
-                true,
-                false,
-                "CF_KV agent task row",
-                Some("written task row readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "fix task_id/template_id/title and inspect the written row",
-            ),
-            op(
-                "get",
-                false,
-                false,
-                "CF_KV agent task row",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "provide an existing task_id",
-            ),
-            op(
-                "update",
-                true,
-                false,
-                "CF_KV agent task row",
-                Some("written task row readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "read the current state and use a valid transition",
-            ),
-            op(
-                "claim",
-                true,
-                false,
-                "CF_KV agent task row",
-                Some("written task row readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "claim only todo tasks with a real agent session id",
-            ),
-            op(
-                "cancel",
-                true,
-                false,
-                "CF_KV agent task row",
-                Some("terminal task row readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "cancel only non-terminal tasks",
-            ),
-            op(
-                "list",
-                false,
-                false,
-                "CF_KV agent task prefix scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect the state/max filter and reconciled orphan list",
-            ),
-            op(
-                "next",
-                false,
-                false,
-                "CF_KV agent task queue scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect in-flight tasks and concurrency cap",
-            ),
-            op(
-                "reconcile",
-                true,
-                false,
-                "CF_KV task rows + agent spawn completion artifacts",
-                Some("orphan/settled task row readbacks"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect in-progress rows, spawn artifacts, and live sessions",
-            ),
-            op(
-                "dispatch_once",
-                true,
-                false,
-                "CF_KV task row + agent spawn directory + readiness artifact",
-                Some("spawn directory/session/readiness or failed attempt row"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect task row, spawn directory, readiness artifact, and failed attempt record",
-            ),
-        ],
-    ),
-    facade_contract(
-        "approval",
-        "ApprovalOperation",
-        "CF_KV approval/v1/item rows + approval/v1/audit rows + daemon-tool-events.jsonl",
-        &[
-            op(
-                "request",
-                true,
-                false,
-                "CF_KV approval item row + approval audit row",
-                Some("approval item_row/audit_row readback"),
-                error_codes::TOOL_INTERNAL_ERROR,
-                "fix request fields and inspect item_row/audit_row in CF_KV",
-            ),
-            op(
-                "list",
-                false,
-                false,
-                "CF_KV approval item prefix scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "read current approval rows and choose an existing request id",
-            ),
-            op(
-                "decide",
-                true,
-                false,
-                "CF_KV approval item row + transition audit row",
-                Some("approval decision item_row/audit_row readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "decide an existing pending approval id with explicit outcome",
-            ),
-            op(
-                "gate",
-                true,
-                false,
-                "CF_KV approval item row for risky calls or direct gate verdict for auto-allow",
-                Some("approval gate verdict plus queue row when one is created"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "provide a strict permission-prompt payload and inspect the gate verdict/queue row",
-            ),
-            op(
-                "ask_operator",
-                true,
-                false,
-                "CF_KV agent_question approval row + audit row",
-                Some("operator answer/decline/timeout row readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "provide a non-empty question and inspect the agent_question row",
-            ),
-        ],
-    ),
-    facade_contract(
-        "escalation",
-        "EscalationOperation",
-        "CF_KV escalation/v1/config + escalation/v1/item rows + escalation/v1/audit rows",
-        &[
-            op(
-                "config_get",
-                false,
-                false,
-                "CF_KV escalation/v1/config row or absent-row default",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect the persisted config row or default policy readback",
-            ),
-            op(
-                "config_set",
-                true,
-                false,
-                "CF_KV escalation/v1/config row",
-                Some("persisted config row readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "fix escalation policy fields and inspect the config row after write",
-            ),
-            op(
-                "list",
-                false,
-                false,
-                "CF_KV escalation item prefix scan",
-                None,
-                error_codes::TOOL_INTERNAL_ERROR,
-                "inspect status/anchor filters and item rows",
-            ),
-            op(
-                "ack",
-                true,
-                false,
-                "CF_KV escalation item row + audit row",
-                Some("acked item/audit row readback"),
-                error_codes::TOOL_PARAMS_INVALID,
-                "provide an existing escalation_id and inspect item/audit rows after ack",
-            ),
-        ],
-    ),
-    facade_contract(
         "storage",
         "StorageOperation",
         "RocksDB CF metadata + exact row readbacks",
@@ -1429,110 +942,6 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
                 Some("CF row-count and GC report readback after pass"),
                 error_codes::TOOL_PROFILE_POLICY_DENIED,
                 "switch to an explicit maintenance profile before running GC",
-            ),
-        ],
-    ),
-    facade_contract(
-        "model",
-        "ModelOperation",
-        "local model registry CF_KV row + probe readback",
-        &[
-            op(
-                "list",
-                false,
-                false,
-                "CF_KV local model registry rows",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "read registry storage and probe diagnostics before routing a model",
-            ),
-            op(
-                "status",
-                false,
-                false,
-                "CF_KV local model registry rows + last probe fields",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "inspect registry rows and corrupt-row diagnostics",
-            ),
-            op(
-                "probe",
-                true,
-                false,
-                "live model endpoint + CF_KV probe evidence row",
-                Some("registry row and probe-evidence readback"),
-                error_codes::MODEL_TOOLS_UNSUPPORTED,
-                "repair the real backend endpoint/socket/credentials and retry probe",
-            ),
-            op(
-                "register",
-                true,
-                false,
-                "CF_KV local model registry row",
-                Some("registry row readback after forced structured probe"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before registering endpoints",
-            ),
-            op(
-                "update",
-                true,
-                false,
-                "CF_KV local model registry row",
-                Some("forced structured tool-call probe row readback"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before mutating endpoints",
-            ),
-            op(
-                "remove",
-                true,
-                false,
-                "CF_KV local model registry row + secret row",
-                Some("removed-row readback plus exact after-row absence check"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before removing endpoints",
-            ),
-        ],
-    ),
-    facade_contract(
-        "cost",
-        "CostOperation",
-        "CF_AGENT_TRANSCRIPTS transcript rows + CF_KV cost/price/v1 rows",
-        &[
-            op(
-                "summarize",
-                false,
-                false,
-                "CF_AGENT_TRANSCRIPTS bounded transcript scan + CF_KV price rows",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "pass a spawn_id or bounded window, add missing price rows, or repair corrupt transcript/price rows",
-            ),
-            op(
-                "price_list",
-                false,
-                false,
-                "CF_KV cost/price/v1 rows",
-                None,
-                error_codes::STORAGE_READ_FAILED,
-                "repair corrupt price rows and retry price_list",
-            ),
-            op(
-                "price_put",
-                true,
-                false,
-                "CF_KV cost/price/v1 row",
-                Some("exact CF_KV price row readback after write"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before mutating prices",
-            ),
-            op(
-                "price_delete",
-                true,
-                false,
-                "CF_KV cost/price/v1 row",
-                Some("exact CF_KV row absence/existed readback after delete"),
-                error_codes::TOOL_PROFILE_POLICY_DENIED,
-                "switch to an explicit maintenance profile before deleting prices",
             ),
         ],
     ),
@@ -1757,10 +1166,8 @@ pub(crate) enum ToolProfileKind {
     /// shell, or agent-spawn surfaces.
     BrowserDebugger,
     BreakGlass,
-    /// Synapse-spawned local-model agent profile (gemma/DeepSeek/etc., #1031).
-    /// It receives the same <=40 public facade surface as every other profile;
-    /// broader authority is enforced inside the facades and action guards rather
-    /// than by exposing raw implementation tools in discovery.
+    /// Every facade operation enabled. Explicit opt-in only: authority is enforced
+    /// inside the facades and action guards, not by exposing raw tools.
     FullCapability,
 }
 
@@ -1790,7 +1197,7 @@ impl ToolProfileKind {
             Self::BrowserControl => "browser-control task",
             Self::BrowserDebugger => "browser-debugger task",
             Self::BreakGlass => "break-glass/admin",
-            Self::FullCapability => "full-capability local-model agent",
+            Self::FullCapability => "full-capability",
         }
     }
 
@@ -2828,27 +2235,8 @@ impl SynapseService {
         &self,
         session_id: &str,
     ) -> Result<ToolProfileRowReadback, ErrorData> {
-        let is_local_agent = self.session_is_local_model_agent(session_id);
         match self.read_tool_profile_assignment(session_id)? {
             Some(row) => {
-                // Self-heal: if a session was first seen before its MCP
-                // initialize client identity landed in the registry, it may have
-                // been written the least-privilege `default_normal_agent` row.
-                // Once the registry classifies it as the trusted local-model
-                // harness, upgrade it to the full-capability policy so the
-                // local model is never left without facade-routed input
-                // capability (#1031).
-                // Only the *default* normal-agent row self-heals; an explicit
-                // operator profile choice is never silently widened.
-                if is_local_agent && row.record.source == "default_normal_agent" {
-                    return self.write_tool_profile_assignment(
-                        session_id,
-                        ToolProfileKind::FullCapability,
-                        "default_full_capability_local_agent",
-                        None,
-                        None,
-                    );
-                }
                 if !self.tool_profile_assignment_surface_is_current(&row.record)? {
                     return self.write_tool_profile_assignment(
                         session_id,
@@ -2860,17 +2248,13 @@ impl SynapseService {
                 }
                 Ok(row)
             }
-            None => {
-                let (profile, source) = if is_local_agent {
-                    (
-                        ToolProfileKind::FullCapability,
-                        "default_full_capability_local_agent",
-                    )
-                } else {
-                    (ToolProfileKind::NormalAgent, "default_normal_agent")
-                };
-                self.write_tool_profile_assignment(session_id, profile, source, None, None)
-            }
+            None => self.write_tool_profile_assignment(
+                session_id,
+                ToolProfileKind::NormalAgent,
+                "default_normal_agent",
+                None,
+                None,
+            ),
         }
     }
 
@@ -2883,22 +2267,6 @@ impl SynapseService {
         Ok(record.allowed_tool_count == allowed_tool_names.len()
             && record.allowed_tool_sha256 == sha256_json_hex(&allowed_tool_names)?
             && record.denied_break_glass_tools == denied_break_glass_tools(&allowed_tool_names))
-    }
-
-    /// True when `session_id` belongs to a Synapse-spawned local-model agent
-    /// (the `synapse-local-model-agent` MCP client, classified `"local-model"`
-    /// by [`super::session_registry::infer_agent_kind`]). Trust basis: Synapse is
-    /// loopback-only + bearer-token + single-user, so the MCP client identity is
-    /// a sound affordance signal here (it is NOT a cross-tenant security boundary;
-    /// `clientInfo` is self-reported per MCP). Unknown / unclassified sessions
-    /// return false and get the least-privilege default.
-    fn session_is_local_model_agent(&self, session_id: &str) -> bool {
-        self.session_registry_ref()
-            .lock()
-            .ok()
-            .and_then(|registry| registry.agent_kind_for(session_id))
-            .as_deref()
-            == Some("local-model")
     }
 
     pub(super) fn read_tool_profile_assignment(
@@ -3142,9 +2510,7 @@ fn validate_profile_set_policy(
     // The break_glass and full_capability policy profiles, when requested
     // *explicitly* via tool_profile_set, require foreground-lease proof. This
     // stops any agent from self-escalating to foreground-capable facade
-    // operations by hand. The frictionless path to full_capability is the
-    // automatic, client-identity-keyed default for the trusted local-model
-    // harness (see `ensure_tool_profile_assignment`), never this tool.
+    // operations by hand.
     if !lease_proof.caller_is_owner {
         return Err(ErrorData::new(
             ErrorCode(-32099),
@@ -3171,10 +2537,7 @@ fn break_glass_lease_proof(session_id: &str, profile: ToolProfileKind) -> ToolPr
             profile,
             ToolProfileKind::BreakGlass | ToolProfileKind::FullCapability
         ),
-        // FullCapability is auto-assigned to the trusted local-model harness and
-        // does not gate on the foreground lease; only an *explicit*
-        // tool_profile_set escalation (handled in validate_profile_set_policy)
-        // is lease-gated. See [`validate_profile_set_policy`].
+        // Enforced for explicit escalation in [`validate_profile_set_policy`].
         held: status.held,
         owner_session_id: status.owner_session_id.clone(),
         caller_is_owner: status.owner_session_id.as_deref() == Some(session_id),

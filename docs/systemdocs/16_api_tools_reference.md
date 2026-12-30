@@ -1,5 +1,11 @@
 # 16. API / Tools Reference
 
+> **Removed on 2026-12-29:** activity tracking (`timeline`, `episode`, `routine`, `assist`,
+> recorder, demo recording), the agent fleet (`agent`, `task`, `workspace`, `approval`,
+> `escalation`, `cost`, `model`, local agents, notifications, terminal capture) and
+> `reality`, `verification`, `replay`, `hygiene`. The surface is now 25 tools. Passages below
+> that describe those features are historical.
+
 > Current production note, 2026-06-30: the default `normal_agent` MCP surface is now facade-first and capped under the 40-tool contract tracked by #1374. This older reference still documents implementation and advanced/profile-gated routes. For the old-to-new public migration table and deprecation policy, see [../SYNAPSE_40_TOOL_SURFACE_MIGRATION.md](../SYNAPSE_40_TOOL_SURFACE_MIGRATION.md).
 
 **Source files covered:**

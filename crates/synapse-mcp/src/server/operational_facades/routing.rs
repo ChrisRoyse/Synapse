@@ -3,10 +3,10 @@ use rmcp::{RoleServer, service::RequestContext};
 use crate::server::{ErrorData, Json, Parameters, SynapseService, tool, tool_router};
 
 use super::{
-    model, setup, storage, telemetry,
+    setup, storage, telemetry,
     types::{
-        ModelParams, ModelResponse, SetupParams, SetupResponse, StorageParams, StorageResponse,
-        TelemetryParams, TelemetryResponse,
+        SetupParams, SetupResponse, StorageParams, StorageResponse, TelemetryParams,
+        TelemetryResponse,
     },
 };
 
@@ -21,17 +21,6 @@ impl SynapseService {
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<StorageResponse>, ErrorData> {
         storage::handle(self, params, request_context).await
-    }
-
-    #[tool(
-        description = "Public local-model facade for the <=40 MCP surface. operation=list/status read CF_KV registry rows; operation=probe writes real endpoint probe evidence; register/update/remove are maintenance-gated and require physical CF_KV readback."
-    )]
-    pub async fn model(
-        &self,
-        params: Parameters<ModelParams>,
-        request_context: RequestContext<RoleServer>,
-    ) -> Result<Json<ModelResponse>, ErrorData> {
-        model::handle(self, params, request_context).await
     }
 
     #[tool(

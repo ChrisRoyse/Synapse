@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust-CE412B?style=for-the-badge&logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/protocol-MCP-7C3AED?style=for-the-badge" alt="MCP">
-  <img src="https://img.shields.io/badge/MCP%20tools-40-0ea5e9?style=for-the-badge" alt="40 MCP tools">
+  <img src="https://img.shields.io/badge/MCP%20tools-25-0ea5e9?style=for-the-badge" alt="25 MCP tools">
 </p>
 
 <p align="center">
@@ -142,10 +142,10 @@ and local process control.
 
 ## What you can do with it
 
-Synapse exposes **40 focused MCP tools** — a small, clean facade surface where every tool
+Synapse exposes **25 focused MCP tools** — a small, clean facade surface where every tool
 takes an explicit `operation`, and every mutating action names the source of truth it
 reads back from. (One tool, the raw browser debugger, is break-glass–gated behind an
-explicit profile switch.) Here's what those 40 tools unlock.
+explicit profile switch.) Here's what those 25 tools unlock.
 
 ### 👁️ It can see — structured perception
 
@@ -231,64 +231,6 @@ background, tab-by-tab.
 
 <br clear="all">
 
-### 🔭 It tracks change — delta-first reality
-
-<img src="docs/assets/delta-reality.png" alt="Delta-first reality streams only what changed" align="right" width="42%">
-
-Re-sending the whole screen on every step is slow and expensive. The **`reality`** facade
-takes a **baseline**, then streams the agent **only what changed** — and audits its own
-assumptions against physical reality:
-
-- **`reality operation=baseline`** — a compact, redacted snapshot (~hundreds of tokens).
-- **`reality operation=delta`** — ordered, field-level changes since a cursor. Change a
-  clipboard, a window, a value — you get back *just that delta*.
-- **`reality operation=audit`** — re-reads the real machine and reports drift, forcing a
-  rebase when the agent's mental model has gone stale.
-
-The payoff: token cost stays flat across a 12-screen wizard or an hours-long run.
-
-<br clear="all">
-
-### 🧭 It learns your routine — mining + proactive assist
-
-<img src="docs/assets/routine-assist.png" alt="Synapse mines your repetitive workflows and offers to automate them" align="left" width="42%">
-
-Synapse doesn't just do what it's told — it watches how *you* work and finds the loops
-worth automating:
-
-- **`routine`** — mine repetitive workflows from the activity timeline (`operation=mine`),
-  inspect and label them, take your feedback, and **turn a recognized routine into an armed
-  automation** (`operation=automate`).
-- **`assist`** — read the current intent, detect what you're trying to do, and surface
-  **suggestions** you can accept or dismiss (`operation=suggestion_list` /
-  `suggestion_accept`).
-- **`timeline` · `episode`** — a searchable activity timeline and episodic memory of what
-  happened, so both you and the agent can look back at what worked.
-
-The result: the boring sequence you do fifteen times a day becomes one "automate this" button.
-
-<br clear="all">
-
-### 🤝 It keeps you in the loop — approvals, gates & verification
-
-<img src="docs/assets/human-in-loop.png" alt="The agent asks a human for a decision before acting on anything important" align="right" width="42%">
-
-A tireless agent that acts without asking is a liability. Synapse builds **human-in-the-loop
-control** into the surface itself:
-
-- **`approval`** — the agent can **request approval**, **gate** a sensitive action behind a
-  decision, or **ask the operator** directly — and wait for a yes/no before proceeding.
-- **`escalation`** — configurable escalation rules and an acknowledgement queue, so the
-  agent knows *when* to stop and get a human.
-- **`verification`** — actions are verified against independent sources of truth; the
-  verification inbox and audit let you prove *what actually happened*, not just what was
-  attempted.
-
-So the overnight agent runs hard on the safe stuff and **pauses to ask** on anything that
-needs your judgment.
-
-<br clear="all">
-
 ### 🤖 It shares your PC — foreground-safe, multi-agent
 
 <img src="docs/assets/multi-agent.png" alt="Many agents and one human share one machine without fighting over focus" align="left" width="42%">
@@ -313,28 +255,6 @@ agents and a human share one PC at the same time.**
 
 The full per-tool background/lease audit is checked in as the
 [Multi-Agent Capability Matrix](docs/multi-agent-capability-matrix.md).
-
-<br clear="all">
-
-### 🧬 It multiplies — spawn and orchestrate agent teams
-
-<img src="docs/assets/agent-orchestration.png" alt="An orchestrator agent spawns sub-agents that coordinate through mailboxes and a shared workspace" align="right" width="42%">
-
-One agent is useful. A **coordinated team** is a different category of thing — and Synapse
-ships the primitives to run one on a single machine, through the **`agent`**, **`task`**,
-and **`workspace`** facades:
-
-- **`agent operation=spawn`** — an agent spawns *more agents* in hidden terminal sessions:
-  launcher resolved, token injected, MCP wired, optionally bound to their own target window
-  — plus steer, pause, resume, interrupt, and durable **mailboxes** (`send`, `inbox`,
-  `wait`, `broadcast`) that survive restarts.
-- **`task`** — a shared **task queue**: create, claim, dispatch, and reconcile units of work
-  so a fleet can pull from one backlog instead of colliding.
-- **`workspace`** — a run-scoped **shared blackboard** with artifact handles (size- and
-  hash-verified files) and live notifications when a teammate publishes.
-
-Orchestrator delegates, workers pull from the queue, everyone reads the same blackboard —
-all locally, all audited.
 
 <br clear="all">
 
@@ -368,8 +288,7 @@ Word, Outlook, Teams, Slack, Explorer, Terminal, and more — and it gets *bette
 - Every action is logged to a local **RocksDB** audit trail.
 - **`profile`** activates and manages the right profile per app; **`audit`
   operation=profile_intelligence** turns real outcomes into quality signal per profile.
-- **`audit`** also exposes command history, lifecycle events, and a consented export bundle;
-  **`replay`** records sessions for demos and inspection.
+- **`audit`** also exposes command history, lifecycle events, and a consented export bundle.
 
 The compounding loop: *profile used → outcome audited → quality learned → profile improved →
 better profile distributed → more evidence.*
@@ -382,8 +301,10 @@ better profile distributed → more evidence.*
 
 - Runs entirely on your machine over **stdio** or **loopback HTTP** (bearer-auth,
   loopback-only by default).
-- The **`privacy`** facade pauses/resumes capture, manages exclusions, and redacts or purges
-  history on demand; **`hygiene`** scans stored text for anything sensitive.
+- Synapse does not record your activity. **`privacy`** (`operation=purge`) deletes activity
+  history that older versions stored.
+- Text read from windows and pages is checked for prompt injection, and suspicious passages
+  are flagged to the agent.
 - Sensitive fields are **hash-redacted** before they're ever persisted — raw clipboard text,
   window titles, chat bodies, and secrets never hit storage.
 - Audit export is **off unless you consent**, with a redaction report.
@@ -401,21 +322,19 @@ flowchart LR
         SES["🪪 Sessions · targets · leases<br/>per-agent isolation"]
         P["👁️ Perception<br/>UIA · CDP · capture · OCR · audio"]
         ACT["🖱️ Action + verification<br/>UIA patterns · CDP · SendInput"]
-        FAB["🤖 Agent fabric<br/>spawn · mailboxes · tasks · approvals"]
-        LRN["🧭 Learning<br/>routines · assist · timeline · profiles"]
-        ST["💾 Storage<br/>RocksDB audit · workspace"]
+        LRN["🧭 App profiles<br/>quality learned from audit"]
+        ST["💾 Storage<br/>RocksDB audit"]
     end
     B <-->|sees & controls| W["🖥️ Your Windows desktop,<br/>apps, browsers, WSL"]
     SES --- P
     SES --- ACT
     P --- ST
     ACT --- ST
-    FAB --- ST
     LRN --- ST
 ```
 
 The model stays the planner. Synapse owns the fast, native, stateful parts — perception
-assembly, verified input, an agent fabric, and a durable audit trail — so the agent gets
+assembly, verified input, and a durable audit trail — so the agent gets
 crisp senses, reliable hands, and a memory of what worked. One shared daemon serves **every
 connected agent at once**, each in its own session with its own target, clipboard, and (when
 needed) explicit foreground.
@@ -570,18 +489,14 @@ Once it's connected, just ask your agent in plain English. For example:
 > *"Open Notepad, type a short intro to Synapse, then select-all, copy, and read the
 > clipboard back to prove the text landed."*
 
-> *"Take a reality baseline, then tell me only what changed after I open a new window."*
-
-> *"Watch how I file these invoices, mine the routine, and offer to automate it next time."*
-
 > *"Open three background browser tabs, pull the pricing tables from each, and drop a
-> comparison in a file — and ask me before you submit anything."*
+> comparison in a file."*
 
 > *"Kick off the full release build as a durable job and check on it every few minutes while
 > we keep working on other things."*
 
 Behind the scenes the agent calls `process` (launch), `act`, `browser_tabs`, `browser_dom`,
-`observe`, `read_text`, `reality`, `routine`, `approval`, and friends — and every action is
+`observe`, `read_text`, and friends — and every action is
 captured to the local audit trail.
 
 ---
@@ -595,24 +510,17 @@ captured to the local audit trail.
 Everything above composes. One brain, one body is the baseline — here's what the *ceiling*
 looks like. These are real prompts you can give a Synapse-connected agent today:
 
-**🐝 An opportunity swarm on one PC — while you keep working**
+**🐝 Several agents on one PC — while you keep working**
 
-> *"Spawn three hidden agents. Agent one hunts new grants and posts qualifying ones to the
-> shared workspace under `run:opportunities`. Agent two watches that workspace and drafts an
-> application for each in its own Word window. Agent three messages matching investors in
-> background browser tabs. Claim each window so they can't collide, don't take my
-> foreground — I'm using the mouse — and pause to ask me before anything is actually
-> submitted."*
-
-Four agents (counting the orchestrator) on one desktop: spawned via `agent operation=spawn`,
-pulling from a shared `task` queue and coordinating through `workspace`, each owning its
-window via `target operation=claim`, gated by `approval` — and your cursor never moves.
+Connect as many agents as you like to the one daemon. Each gets its own session, window or
+background tab (`target operation=claim`), and clipboard, so they work side by side without
+colliding and without moving your cursor.
 
 **🌙 The overnight shift**
 
 > *"It's 11pm. Start the full build-and-test pipeline as a durable shell job. Check status
 > every 15 minutes; if a dialog pops up, OCR it and decide. When tests pass, draft the
-> release notes from the git log in Notepad and leave a summary in the workspace. If anything
+> release notes from the git log in Notepad and leave a summary in a file. If anything
 > fails, capture a screenshot of the error and stop. I'll read it all at 7am."*
 
 Durable jobs (`shell operation=start/status`), screenshot + OCR perception, and the audit
@@ -624,36 +532,18 @@ trail give you a *provable* record of what happened while you slept.
 > system audio live, and while it runs, fill in the CRM form in the background window from
 > yesterday's notes. When someone says my name in the transcript, ping me."*
 
-Audio transcription is not on the default 40-tool production surface. The lower-level
+Audio transcription is not on the default production surface. The lower-level
 `audio_tail` and `audio_transcribe` tools are debug-surface tools, require
 `SYNAPSE_DEBUG_TOOLS=1` and `--enable-audio`, and Whisper transcription requires a
 verified local model side-loaded into the configured model path; Synapse does not download
 that model automatically. Background form-fill through `browser_form` / `act` and event
 subscriptions remain part of the production surface.
 
-**🖥️ A self-driving install**
-
-> *"Here's the vendor's setup wizard. Click through it: take a reality baseline first, advance
-> step by step verifying each screen by delta, OCR any EULA into a file, pick the custom-path
-> option, and audit drift at the end so we know nothing unexpected changed."*
-
-Delta-first `reality` keeps token cost flat across a 12-screen wizard, and every click is
-verified against UIA readback before the next one fires.
-
-**🧭 Teach it your workflow**
-
-> *"For the next hour, watch how I triage support tickets. Then mine the routine, show me the
-> pattern you found, and — if I approve it — arm it so the repetitive part runs itself next
-> time."*
-
-The `routine` mining + `assist` + `approval` pipeline turns one observed session into a
-reusable, human-approved automation.
-
 ---
 
 ## The full tool surface
 
-The default production surface is **facade-first**: 40 tools, each with a strict `operation`
+The default production surface is **facade-first**: 25 tools, each with a strict `operation`
 enum. Call `tools/list` on the running `synapse-mcp` server for the live registry. At a
 glance:
 
@@ -679,31 +569,15 @@ glance:
 | `browser_capture` | `screenshot` · `downloads` |
 | `browser_storage` | `read` · `write` |
 | `browser_debugger` 🔒 | raw CDP: `evaluate` · `console_messages` · `network` · `route` · … (break-glass) |
-| `workspace` | `get` · `put` · `list` · `subscribe` · `exists` · `delete` |
-| `agent` | `spawn` · `send` · `inbox` · `wait` · `broadcast` · `steer` · `pause` · `resume` · `kill` · templates |
-| `task` | `create` · `get` · `update` · `claim` · `cancel` · `list` · `next` · `reconcile` · `dispatch_once` |
-| `approval` | `request` · `list` · `decide` · `gate` · `ask_operator` |
-| `escalation` | `config_get` · `config_set` · `list` · `ack` |
-| `timeline` | `get` · `search` · `stats` |
-| `episode` | `list` · `get` |
-| `routine` | `mine` · `list` · `inspect` · `update` · `feedback` · `label` · `automate` |
-| `assist` | `intent` · `detect` · `suggestion_list` · `suggestion_accept` |
-| `reality` | `baseline` · `delta` · `audit` |
-| `verification` | `inbox` · `poll` · `audit` · `bind` · `sources` |
 | `storage` | `inspect` · `summary` · `gc_once` |
-| `model` | `list` · `status` · `probe` · `register` · `update` · `remove` |
-| `cost` | `summarize` · `price_list` · `price_put` · `price_delete` |
-| `hygiene` | `scan_text` · `scan_storage` · `flags` · `report` |
 | `audit` | `command_query` · `lifecycle_events` · `profile_intelligence` · `export_bundle` |
-| `replay` | `record` · `demo_start` · `demo_stop` · `artifact_inspect` |
-| `privacy` | `pause` · `resume` · `exclusions` · `redact` · `purge` |
+| `privacy` | `purge` |
 | `setup` | `status` · `doctor` · `repair` |
 | `telemetry` | `status` |
 
 Every mutating operation names the physical readback source of truth — a file path, RocksDB
 CF/key, process id, tab id, target id, event cursor, or profile row — so "it worked" is
-always backed by evidence. Full mapping and migration notes:
-[Synapse 40-Tool Surface](docs/SYNAPSE_40_TOOL_SURFACE_MIGRATION.md).
+always backed by evidence. 
 
 ---
 
@@ -716,15 +590,14 @@ always backed by evidence. Full mapping and migration notes:
 | Perception | Windows UI Automation, Windows Graphics Capture / DXGI duplication, WinRT OCR |
 | Browser | **Chrome DevTools Protocol** — DOM/AX-tree perception, background tabs, page input; bundled extension bridge for normal profiles |
 | Action | Win32 `SendInput` (`enigo`), UIA control patterns, CDP input, verified readback |
-| Multi-agent | Per-session targets & clipboards, target-claim ownership, task queue, RocksDB mailboxes + workspace blackboard, approvals & escalation |
-| Learning | Routine mining, intent/assist, activity timeline & episodes, profile quality from audit |
+| Multi-agent | Per-session targets & clipboards, target-claim ownership |
+| Learning | App profile quality from audit |
 | Audio | Debug-gated WASAPI loopback; Whisper STT requires `--enable-audio` plus a side-loaded verified model |
 | Storage | **RocksDB** (LZ4 + ZSTD), durable audit trail |
 | Models | ONNX Runtime (`ort`) for optional detection |
 
 The active documented input backend is **`software`**: keyboard and mouse via `SendInput`,
-plus semantic UIA/CDP paths where the target supports them. Routine/assist scheduling,
-storage GC, and disk-pressure handling all run as background tasks inside the server.
+plus semantic UIA/CDP paths where the target supports them. Storage GC and disk-pressure handling run as background tasks inside the server.
 
 ---
 

@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
 
-use serde_json::Value;
-
 use rmcp::{RoleServer, model::Tool, service::RequestContext};
 
 use crate::server::{
@@ -12,8 +10,8 @@ use super::{
     TELEMETRY_SOT, TELEMETRY_TOOL,
     errors::facade_delegate_error,
     types::{
-        AgentEventIngressStats, TelemetryParams, TelemetryResponse, TelemetryStatusResponse,
-        ToolSurfacePayloadContributor, ToolSurfacePayloadTelemetry, ToolSurfaceTelemetry,
+        TelemetryParams, TelemetryResponse, TelemetryStatusResponse, ToolSurfacePayloadContributor,
+        ToolSurfacePayloadTelemetry, ToolSurfaceTelemetry,
     },
     validation::validate_telemetry_params,
 };
@@ -53,7 +51,6 @@ pub(super) async fn handle(
             "repair storage initialization and retry telemetry status",
         )
     })?;
-    let ingress = agent_ingress_stats();
     let cf_row_counts = storage_summary.cf_row_counts.clone();
     let visible_tools = service
         .tools_for_session_profile(session_id.as_deref())
@@ -73,26 +70,14 @@ pub(super) async fn handle(
         tool_surface: tool_surface_telemetry(&snapshot, &visible_tools),
         tool_usage: crate::daemon_lifecycle::recent_tool_usage(10_000, 128),
         storage_summary,
-        agent_event_ingress: ingress,
         cf_row_counts,
     };
     Ok(Json(TelemetryResponse {
         operation,
         source_of_truth: TELEMETRY_SOT.to_owned(),
-        readback_source_of_truth:
-            "tool profile snapshot + RocksDB storage summary + ingress counters".to_owned(),
+        readback_source_of_truth: "tool profile snapshot + RocksDB storage summary".to_owned(),
         status,
     }))
-}
-
-fn agent_ingress_stats() -> AgentEventIngressStats {
-    let value = crate::server::agent_event_ingress::ingress_stats();
-    AgentEventIngressStats {
-        accepted_total: stat_u64(&value, "accepted_total"),
-        rejected_unknown_spawn_total: stat_u64(&value, "rejected_unknown_spawn_total"),
-        rejected_malformed_total: stat_u64(&value, "rejected_malformed_total"),
-        rejected_storage_total: stat_u64(&value, "rejected_storage_total"),
-    }
 }
 
 fn metrics_recorder_telemetry() -> super::types::MetricsRecorderTelemetry {
@@ -145,7 +130,7 @@ fn recorded_metric_samples(rendered: &str) -> Vec<String> {
 }
 
 const TOOL_PAYLOAD_SOURCE_OF_TRUTH: &str =
-    "live sanitized tools_for_session_profile mapped to local_agent OpenAI tools[] wrapper";
+    "live sanitized tools_for_session_profile in the OpenAI tools[] wrapper";
 
 fn tool_surface_telemetry(
     snapshot: &ToolProfileSnapshot,
@@ -263,8 +248,4 @@ fn count_visible_public_tools(
         .iter()
         .filter(|visible| public_tool_names.iter().any(|public| public == *visible))
         .count()
-}
-
-fn stat_u64(value: &Value, key: &str) -> u64 {
-    value.get(key).and_then(Value::as_u64).unwrap_or_default()
 }

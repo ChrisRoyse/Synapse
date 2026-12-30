@@ -12,6 +12,12 @@
 
 ## Unreleased
 
+- Removed the agent fleet: `agent`, `task`, `workspace`, `approval`, `escalation`,
+  `cost` and `model`, local-model agents, transcripts, notifications and terminal
+  capture, plus `--mode local-agent` and `--mode approval-protocol`. The emergency
+  stop hotkey still releases input, disables reflexes and drains every browser
+  mutation. Sessions no longer get `full_capability` from their client name.
+  25 tools remain. Stored rows are left in place.
 - Removed activity tracking: the `timeline`, `episode`, `routine` and `assist`
   tools, the activity recorder and its input hook, routine mining, intent
   detection, armed routines, demo recording, and the tray pause control. The

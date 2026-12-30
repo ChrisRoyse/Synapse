@@ -5,8 +5,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -37,37 +35,11 @@ use super::{
 
 const MCP_SESSION_STORE_PREFIX: &str = "mcp/session/v1/";
 const PROCESS_JOB_CLOSE_WAIT: Duration = Duration::from_secs(5);
-const ACT_SPAWN_AGENT_TOOL_NAME: &str = "act_spawn_agent";
-const AGENT_SPAWN_COMPLETION_GRACE: Duration = Duration::from_secs(30);
 const DAEMON_RESTART_BROWSER_CONTINUITY_GRACE: Duration = Duration::from_mins(30);
 pub(crate) const HTTP_STALE_REASON: &str = "http_stale";
-pub(crate) const SPAWN_COMPLETED_REASON: &str = "spawn_completed";
-pub(crate) const SPAWNED_AGENT_PROCESS_EXITED_REASON: &str = "spawned_agent_process_exited";
-
 pub(crate) type SharedSessionProcessResources =
     Arc<Mutex<BTreeMap<String, BTreeMap<u32, SessionProcessResource>>>>;
 pub(crate) type SharedTerminatedSessions = Arc<Mutex<BTreeSet<String>>>;
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SessionTeardownOptions {
-    agent_spawn_completion_grace: Duration,
-}
-
-impl SessionTeardownOptions {
-    pub(crate) const fn explicit_kill() -> Self {
-        Self {
-            agent_spawn_completion_grace: Duration::ZERO,
-        }
-    }
-}
-
-impl Default for SessionTeardownOptions {
-    fn default() -> Self {
-        Self {
-            agent_spawn_completion_grace: AGENT_SPAWN_COMPLETION_GRACE,
-        }
-    }
-}
 
 pub(crate) fn mcp_session_store_key(session_id: &str) -> Vec<u8> {
     format!("{MCP_SESSION_STORE_PREFIX}{session_id}").into_bytes()
@@ -81,7 +53,6 @@ pub(crate) struct SessionProcessResource {
     pub registered_at_unix_ms: u64,
     pub resource_id: Option<String>,
     pub launch_target: String,
-    pub agent_cli: Option<String>,
     pub process_job: Option<OwnedProcessJob>,
     pub desktop_lease: Option<m4::LaunchDesktopLease>,
 }
@@ -153,15 +124,9 @@ impl SessionProcessResource {
             registered_at_unix_ms: unix_time_ms_now(),
             resource_id,
             launch_target,
-            agent_cli: None,
             process_job: Some(process_job),
             desktop_lease: None,
         }
-    }
-
-    pub(crate) fn with_agent_cli(mut self, agent_cli: &str) -> Self {
-        self.agent_cli = Some(agent_cli.to_owned());
-        self
     }
 
     pub(crate) fn with_desktop_lease(
@@ -273,7 +238,6 @@ pub struct SessionProcessRestartHandoffItem {
     pub pid: u32,
     pub resource_id: Option<String>,
     pub launch_target: String,
-    pub agent_cli: Option<String>,
     pub registered_at_unix_ms: u64,
     pub status: String,
     pub error_message: Option<String>,
@@ -379,17 +343,11 @@ pub struct SessionProcessCleanupItem {
     pub pid: u32,
     pub resource_id: Option<String>,
     pub launch_target: String,
-    pub agent_cli: Option<String>,
     pub registered_at_unix_ms: u64,
     pub process_ids_before: Vec<u32>,
     pub live_process_ids_before: Vec<u32>,
     pub job_handle_dropped: bool,
-    pub natural_exit_wait_ms: u64,
     pub force_termination_status: Option<String>,
-    pub completion_status_path: Option<String>,
-    pub completion_status_before_cleanup: Option<String>,
-    pub completion_artifact_cleanup_status: Option<String>,
-    pub completion_artifact_cleanup_error: Option<String>,
     pub desktop_name: Option<String>,
     pub desktop_close_attempted: bool,
     pub desktop_close_succeeded: Option<bool>,
@@ -428,236 +386,8 @@ pub struct SessionStoreCleanupReport {
 pub struct SessionRegistryCleanupReport {
     pub closed_recorded: bool,
     pub reason_code: String,
-    /// Whether this teardown transitioned the registry entry to closed and
-    /// therefore journaled the terminal `exited` agent event (#897).
-    pub journal_event_written: bool,
     pub failed: bool,
     pub error_message: Option<String>,
-}
-
-#[derive(Debug)]
-struct AgentSpawnCleanupRead {
-    spawn_id: String,
-    log_dir: PathBuf,
-    stdout_path: PathBuf,
-    stderr_path: PathBuf,
-    final_message_path: PathBuf,
-    completion_status_path: PathBuf,
-}
-
-impl AgentSpawnCleanupRead {
-    fn for_resource(resource: &SessionProcessResource) -> Option<Self> {
-        if resource.tool != ACT_SPAWN_AGENT_TOOL_NAME {
-            return None;
-        }
-        let spawn_id = resource.resource_id.as_ref()?;
-        if !spawn_id.starts_with("agent-spawn-") {
-            return None;
-        }
-        let local_appdata = std::env::var_os("LOCALAPPDATA")?;
-        let log_dir = PathBuf::from(local_appdata)
-            .join("Synapse")
-            .join("agent-spawns")
-            .join(spawn_id);
-        Some(Self {
-            spawn_id: spawn_id.clone(),
-            stdout_path: log_dir.join("stdout.jsonl"),
-            stderr_path: log_dir.join("stderr.log"),
-            final_message_path: log_dir.join("final-message.txt"),
-            completion_status_path: log_dir.join("completion-status.json"),
-            log_dir,
-        })
-    }
-
-    fn completion_status(&self) -> Option<String> {
-        let bytes = fs::read(&self.completion_status_path).ok()?;
-        let status = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-        status
-            .get("status")
-            .and_then(|value| value.as_str())
-            .map(ToOwned::to_owned)
-    }
-
-    fn has_terminal_completion_status(&self) -> bool {
-        self.completion_status()
-            .is_some_and(|status| status != "running")
-    }
-
-    fn write_terminal_artifact(
-        &self,
-        status: &str,
-        resource: &SessionProcessResource,
-        process_ids_before: &[u32],
-        live_process_ids_before: &[u32],
-        remaining_process_ids_after: &[u32],
-        natural_exit_wait_ms: u64,
-        job_close_terminated_processes: bool,
-        force_termination_status: Option<&str>,
-    ) -> Result<String, String> {
-        if self.has_terminal_completion_status() {
-            return Ok("already_terminal".to_owned());
-        }
-        let completion_status_before_cleanup = self.completion_status();
-        let final_message_len_before = file_len(&self.final_message_path);
-        let stdout_len = file_len(&self.stdout_path);
-        let stderr_len = file_len(&self.stderr_path);
-        let (stdout_line_count, last_stdout_event_type) = stdout_summary(&self.stdout_path);
-        let recovered_from_final_message = final_message_len_before > 0
-            && remaining_process_ids_after.is_empty()
-            && !job_close_terminated_processes
-            && force_termination_status.is_none();
-        let artifact_status = if recovered_from_final_message {
-            "ok"
-        } else {
-            status
-        };
-        let artifact_error_message = if recovered_from_final_message {
-            serde_json::Value::Null
-        } else {
-            json!("spawned agent session ended before a terminal completion artifact was written")
-        };
-        let hold_open_elapsed_ms_met = if recovered_from_final_message {
-            serde_json::Value::Null
-        } else {
-            json!(false)
-        };
-        let final_message_source = if recovered_from_final_message {
-            "preexisting_final_message"
-        } else if final_message_len_before > 0 {
-            "preexisting_final_message_without_terminal_status"
-        } else {
-            "session_cleanup_artifact_json"
-        };
-        let details = json!({
-            "reason": if recovered_from_final_message {
-                "session_teardown_recovered_preexisting_final_message"
-            } else {
-                "session_teardown_before_spawn_completion_artifact"
-            },
-            "session_id": &resource.session_id,
-            "tool": resource.tool,
-            "pid": resource.pid,
-            "resource_id": &resource.resource_id,
-            "launch_target": &resource.launch_target,
-            "agent_cli": &resource.agent_cli,
-            "registered_at_unix_ms": resource.registered_at_unix_ms,
-            "completion_status_before_cleanup": completion_status_before_cleanup,
-            "completion_status_recovered_from_final_message": recovered_from_final_message,
-            "process_ids_before": process_ids_before,
-            "live_process_ids_before": live_process_ids_before,
-            "remaining_process_ids_after": remaining_process_ids_after,
-            "natural_exit_wait_ms": natural_exit_wait_ms,
-            "job_close_terminated_processes": job_close_terminated_processes,
-            "force_termination_status": force_termination_status,
-        });
-        if final_message_len_before == 0 {
-            let final_message = json!({
-                "schema_version": 1,
-                "spawn_id": &self.spawn_id,
-                "cli": resource.agent_cli.as_deref().unwrap_or("unknown"),
-                "status": status,
-                "exit_code": null,
-                "error_message": "spawned agent session ended before a terminal completion artifact was written",
-                "message": "Synapse session cleanup wrote this terminal artifact because the spawned process ended or was reclaimed without a final assistant response artifact.",
-                "stdout_path": self.stdout_path.display().to_string(),
-                "stderr_path": self.stderr_path.display().to_string(),
-                "completion_status_path": self.completion_status_path.display().to_string(),
-                "details": details,
-            });
-            let bytes = serde_json::to_vec_pretty(&final_message).map_err(|error| {
-                format!("failed to encode agent spawn cleanup final-message artifact: {error}")
-            })?;
-            fs::write(&self.final_message_path, bytes).map_err(|error| {
-                format!(
-                    "failed to write agent spawn cleanup final-message artifact {}: {error}",
-                    self.final_message_path.display()
-                )
-            })?;
-        }
-        let completed_at_unix_ms = unix_time_ms_now();
-        let final_message_len_after = file_len(&self.final_message_path);
-        let completion_status = json!({
-            "schema_version": 1,
-            "spawn_id": &self.spawn_id,
-            "cli": resource.agent_cli.as_deref().unwrap_or("unknown"),
-            "status": artifact_status,
-            "exit_code": null,
-            "error_message": artifact_error_message,
-            "wrapper_started_at_unix_ms": null,
-            "completed_at_unix_ms": completed_at_unix_ms,
-            "elapsed_ms": null,
-            "requested_hold_open_ms": null,
-            "hold_open_elapsed_ms_met": hold_open_elapsed_ms_met,
-            "final_message_path": self.final_message_path.display().to_string(),
-            "final_message_bytes": final_message_len_after,
-            "final_message_present": final_message_len_after > 0,
-            "final_message_source": final_message_source,
-            "recovered_final_message_written": false,
-            "fallback_final_message_written": final_message_len_before == 0,
-            "stdout_path": self.stdout_path.display().to_string(),
-            "stdout_line_count": stdout_line_count,
-            "last_stdout_event_type": last_stdout_event_type,
-            "stdout_bytes": stdout_len,
-            "stderr_path": self.stderr_path.display().to_string(),
-            "stderr_bytes": stderr_len,
-            "daemon_terminal_artifact": true,
-            "session_cleanup_artifact": true,
-            "completion_status_source": if recovered_from_final_message {
-                "session_cleanup_recovered_from_final_message"
-            } else {
-                "session_cleanup_artifact_json"
-            },
-            "completion_status_before_cleanup": completion_status_before_cleanup,
-            "completion_status_recovered_from_final_message": recovered_from_final_message,
-            "log_dir": self.log_dir.display().to_string(),
-            "details": details,
-        });
-        let bytes = serde_json::to_vec_pretty(&completion_status).map_err(|error| {
-            format!("failed to encode agent spawn cleanup completion-status artifact: {error}")
-        })?;
-        fs::write(&self.completion_status_path, bytes).map_err(|error| {
-            format!(
-                "failed to write agent spawn cleanup completion-status artifact {}: {error}",
-                self.completion_status_path.display()
-            )
-        })?;
-        Ok(if recovered_from_final_message {
-            "recovered_final_message".to_owned()
-        } else {
-            status.to_owned()
-        })
-    }
-}
-
-fn file_len(path: &Path) -> u64 {
-    fs::metadata(path).map_or(0, |metadata| metadata.len())
-}
-
-fn stdout_summary(path: &Path) -> (u64, Option<String>) {
-    let Ok(stdout) = fs::read(path) else {
-        return (0, None);
-    };
-    let stdout = String::from_utf8_lossy(&stdout);
-    let mut line_count = 0;
-    let mut last_event_type = None;
-    for line in stdout.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        line_count += 1;
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(event_type) = value.get("type").and_then(|value| value.as_str()) {
-                last_event_type = Some(event_type.to_owned());
-            } else if let Some(event_type) = value
-                .get("item")
-                .and_then(|item| item.get("type"))
-                .and_then(|value| value.as_str())
-            {
-                last_event_type = Some(event_type.to_owned());
-            }
-        }
-    }
-    (line_count, last_event_type)
 }
 
 impl SessionTeardownReport {
@@ -871,7 +601,14 @@ impl SessionLifecycleState {
         session_id: &str,
         reason: &str,
     ) -> Result<SessionTeardownReport, ErrorData> {
-        self.teardown_session_with_options(session_id, reason, SessionTeardownOptions::default())
+        validate_lifecycle_session_id(session_id)?;
+        // This is the normal lifecycle authority boundary. The only prelocked
+        // path is the explicit two-session target-adoption entry point below.
+        let _authority_gate = self
+            .authority_service
+            .lock_session_authority(session_id)
+            .await?;
+        self.teardown_session_authority_locked(session_id, reason)
             .await
     }
 
@@ -883,11 +620,7 @@ impl SessionLifecycleState {
         reason: &str,
     ) -> Result<SessionTeardownReport, ErrorData> {
         let report = self
-            .teardown_session_with_options_report_authority_locked(
-                session_id,
-                reason,
-                SessionTeardownOptions::default(),
-            )
+            .teardown_session_report_authority_locked(session_id, reason)
             .await?;
         if report.failure_count == 0 {
             Ok(report)
@@ -896,44 +629,10 @@ impl SessionLifecycleState {
         }
     }
 
-    pub(crate) async fn teardown_session_with_options(
+    async fn teardown_session_report_authority_locked(
         &self,
         session_id: &str,
         reason: &str,
-        options: SessionTeardownOptions,
-    ) -> Result<SessionTeardownReport, ErrorData> {
-        let report = self
-            .teardown_session_with_options_report(session_id, reason, options)
-            .await?;
-        if report.failure_count == 0 {
-            Ok(report)
-        } else {
-            Err(session_teardown_error(report))
-        }
-    }
-
-    pub(crate) async fn teardown_session_with_options_report(
-        &self,
-        session_id: &str,
-        reason: &str,
-        options: SessionTeardownOptions,
-    ) -> Result<SessionTeardownReport, ErrorData> {
-        validate_lifecycle_session_id(session_id)?;
-        // This is the normal lifecycle authority boundary. The only prelocked
-        // path is the explicit two-session target-adoption entry point above.
-        let _authority_gate = self
-            .authority_service
-            .lock_session_authority(session_id)
-            .await?;
-        self.teardown_session_with_options_report_authority_locked(session_id, reason, options)
-            .await
-    }
-
-    async fn teardown_session_with_options_report_authority_locked(
-        &self,
-        session_id: &str,
-        reason: &str,
-        options: SessionTeardownOptions,
     ) -> Result<SessionTeardownReport, ErrorData> {
         validate_lifecycle_session_id(session_id)?;
         let mut report = SessionTeardownReport::new(session_id, reason);
@@ -947,12 +646,10 @@ impl SessionLifecycleState {
             cleanup_session_cdp_targets(&self.m3_state, &self.cdp_target_owners, session_id).await;
         report.target_claims = self.cleanup_target_claims(session_id);
         report.shell = cleanup_shell_jobs(session_id, reason);
-        report.processes = self.cleanup_owned_processes(session_id, options);
-        let registry_reason = reconciled_teardown_exit_reason(reason, &report.processes);
-        report.reason.clone_from(&registry_reason);
+        report.processes = self.cleanup_owned_processes(session_id);
         report.subscriptions = self.cleanup_subscriptions(session_id);
         report.session_store = self.delete_session_store_row(session_id);
-        report.registry = self.record_registry_closed(session_id, &registry_reason);
+        report.registry = self.record_registry_closed(session_id, reason);
         report.finalize();
         if report.failure_count == 0 {
             tracing::info!(
@@ -1109,7 +806,6 @@ impl SessionLifecycleState {
                 pid: resource.pid,
                 resource_id: resource.resource_id.clone(),
                 launch_target: resource.launch_target.clone(),
-                agent_cli: resource.agent_cli.clone(),
                 registered_at_unix_ms: resource.registered_at_unix_ms,
                 status,
                 error_message,
@@ -1195,41 +891,24 @@ impl SessionLifecycleState {
         &self,
         active_sessions: &BTreeSet<String>,
     ) -> BTreeMap<String, &'static str> {
-        // #1238: liveness for a spawned agent is an OS-process fact, never an
-        // "MCP-request recency" fact. An agent doing native Read/Write/Bash
-        // work makes zero Synapse calls for minutes, so the daemon legitimately
-        // idle-evicts its MCP session (a readiness concern), but it must
-        // never drop the kill-on-close job that owns the still-running child (a
-        // *liveness* action). Read the registry once and partition spawned-agent
-        // sessions by a real process probe: live ones are protected from
-        // idle-driven teardown; exited ones remain reap candidates.
         let registry_reads = match self.session_registry.lock() {
             Ok(registry) => registry.reads(unix_time_ms_now()),
             Err(_poisoned) => {
                 tracing::error!(
                     code = error_codes::TOOL_INTERNAL_ERROR,
-                    "session registry lock poisoned during stale-candidate scan; spawned-agent liveness protection unavailable this pass"
+                    "session registry lock poisoned during stale-candidate scan"
                 );
                 Vec::new()
             }
         };
-        let (live_spawn_sessions, exited_spawn_sessions) =
-            partition_spawned_sessions(&registry_reads, &|pid| m4::process_exists(pid));
-        // Treat a live spawned-agent session as "active" everywhere below, so no
-        // ownership ledger (inputs, lease, target, clipboard, process, CDP,
-        // subscriptions) can flag it stale while its process is alive.
-        let live: BTreeSet<String> = active_sessions
-            .iter()
-            .cloned()
-            .chain(live_spawn_sessions)
-            .collect();
+        let live = active_sessions;
 
         let mut candidates = BTreeMap::new();
         if let Ok(snapshot) = self.action_handle.session_inputs_snapshot() {
             for session in snapshot.sessions {
                 add_if_stale(
                     &mut candidates,
-                    &live,
+                    live,
                     &session.session_id,
                     HTTP_STALE_REASON,
                 );
@@ -1239,11 +918,11 @@ impl SessionLifecycleState {
         if let Some(owner) = lease_status.owner_session_id.as_ref()
             && owner != synapse_action::OPERATOR_LEASE_OWNER_SESSION_ID
         {
-            add_if_stale(&mut candidates, &live, owner, HTTP_STALE_REASON);
+            add_if_stale(&mut candidates, live, owner, HTTP_STALE_REASON);
         }
         if let Ok(targets) = self.session_targets.lock() {
             for session_id in targets.keys() {
-                add_if_stale(&mut candidates, &live, session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, session_id, HTTP_STALE_REASON);
             }
         }
         match super::session_continuity::persisted_session_target_session_ids(&self.m3_state) {
@@ -1252,7 +931,7 @@ impl SessionLifecycleState {
                     if self.should_defer_restart_browser_stale_cleanup(&session_id) {
                         continue;
                     }
-                    add_if_stale(&mut candidates, &live, &session_id, HTTP_STALE_REASON);
+                    add_if_stale(&mut candidates, live, &session_id, HTTP_STALE_REASON);
                 }
             }
             Err(detail) => {
@@ -1265,12 +944,12 @@ impl SessionLifecycleState {
         }
         if let Ok(state) = self.m3_state.lock() {
             for session_id in state.mcp_audit_sessions.keys() {
-                add_if_stale(&mut candidates, &live, session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, session_id, HTTP_STALE_REASON);
             }
         }
         if let Ok(owners) = self.cdp_target_owners.lock() {
             for owner in owners.values() {
-                add_if_stale(&mut candidates, &live, &owner.session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, &owner.session_id, HTTP_STALE_REASON);
             }
         }
         match super::session_continuity::persisted_cdp_target_owner_session_ids(&self.m3_state) {
@@ -1279,7 +958,7 @@ impl SessionLifecycleState {
                     if self.should_defer_restart_browser_stale_cleanup(&session_id) {
                         continue;
                     }
-                    add_if_stale(&mut candidates, &live, &session_id, HTTP_STALE_REASON);
+                    add_if_stale(&mut candidates, live, &session_id, HTTP_STALE_REASON);
                 }
             }
             Err(detail) => {
@@ -1294,7 +973,7 @@ impl SessionLifecycleState {
             for read in claims.reads(unix_time_ms_now()) {
                 add_if_stale(
                     &mut candidates,
-                    &live,
+                    live,
                     &read.owner_session_id,
                     HTTP_STALE_REASON,
                 );
@@ -1302,68 +981,25 @@ impl SessionLifecycleState {
         }
         if let Ok(clipboards) = self.session_clipboards.lock() {
             for session_id in clipboards.keys() {
-                add_if_stale(&mut candidates, &live, session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, session_id, HTTP_STALE_REASON);
             }
         }
         if let Ok(processes) = self.session_processes.lock() {
             for session_id in processes.keys() {
-                add_if_stale(&mut candidates, &live, session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, session_id, HTTP_STALE_REASON);
             }
         }
         if let Ok(session_ids) = self.sse_state.subscription_owner_session_ids() {
             for session_id in session_ids {
-                add_if_stale(&mut candidates, &live, &session_id, HTTP_STALE_REASON);
+                add_if_stale(&mut candidates, live, &session_id, HTTP_STALE_REASON);
             }
         }
-        // Non-spawn (operator/human) sessions still reap on MCP-idle staleness
-        // for input/lease/target cleanup. Spawned-agent sessions are
-        // intentionally excluded here; their liveness is governed solely by the
-        // process probe (protected above when alive, reaped below when gone).
         for read in &registry_reads {
-            if read.lifecycle == "stale" && read.spawned_agent.is_none() {
-                add_if_stale(&mut candidates, &live, &read.session_id, HTTP_STALE_REASON);
-            }
-        }
-        for read in exited_spawn_sessions {
-            let reason = spawned_agent_exit_reason(read);
-            if candidates.insert(read.session_id.clone(), reason) != Some(reason) {
-                tracing::warn!(
-                    code = "MCP_SESSION_SPAWNED_AGENT_PROCESS_EXITED",
-                    session_id = %read.session_id,
-                    reason,
-                    spawned_agent = ?read.spawned_agent,
-                    active_session_count = active_sessions.len(),
-                    "readback=session_registry edge=spawned_primary_process_gone before=session_teardown_candidate"
-                );
+            if read.lifecycle == "stale" {
+                add_if_stale(&mut candidates, live, &read.session_id, HTTP_STALE_REASON);
             }
         }
         candidates
-    }
-
-    pub(crate) fn live_spawned_session_ids_for_shutdown(&self) -> Result<BTreeSet<String>, String> {
-        let registry_reads = match self.session_registry.lock() {
-            Ok(registry) => registry.reads(unix_time_ms_now()),
-            Err(_poisoned) => {
-                let detail = "session registry lock poisoned during daemon-shutdown spawned-agent liveness scan; restart handoff cannot safely classify idle-evicted spawned sessions";
-                tracing::error!(
-                    code = error_codes::TOOL_INTERNAL_ERROR,
-                    detail,
-                    "daemon-shutdown spawned-agent liveness Source of Truth is unavailable"
-                );
-                return Err(detail.to_owned());
-            }
-        };
-        let live_spawn_sessions =
-            live_spawned_session_ids(&registry_reads, &|pid| m4::process_exists(pid));
-        if !live_spawn_sessions.is_empty() {
-            tracing::info!(
-                code = "MCP_SESSION_LIVE_SPAWNED_SHUTDOWN_HANDOFF_CANDIDATES",
-                live_spawn_session_count = live_spawn_sessions.len(),
-                session_ids = ?live_spawn_sessions,
-                "readback=session_registry edge=daemon_shutdown before=live_spawned_process_handoff"
-            );
-        }
-        Ok(live_spawn_sessions)
     }
 
     fn browser_continuity_for_daemon_shutdown(
@@ -1718,11 +1354,7 @@ impl SessionLifecycleState {
         }
     }
 
-    fn cleanup_owned_processes(
-        &self,
-        session_id: &str,
-        options: SessionTeardownOptions,
-    ) -> SessionProcessCleanupReport {
+    fn cleanup_owned_processes(&self, session_id: &str) -> SessionProcessCleanupReport {
         let resources = match self.session_processes.lock() {
             Ok(mut processes) => processes.remove(session_id).unwrap_or_default(),
             Err(_error) => {
@@ -1740,44 +1372,17 @@ impl SessionLifecycleState {
             let process_ids = m4::owned_process_tree_ids(resource.pid);
             let live_before = m4::owned_live_process_ids(&process_ids);
             let job_handle_dropped = resource.process_job.is_some();
-            let agent_spawn_cleanup = AgentSpawnCleanupRead::for_resource(&resource);
-            let mut natural_exit_wait_ms = 0;
-            let mut completion_status_before_cleanup = agent_spawn_cleanup
-                .as_ref()
-                .and_then(|cleanup| cleanup.completion_status());
-            let mut completion_artifact_cleanup_status = None;
-            let mut completion_artifact_cleanup_error = None;
-            let mut remaining = live_before.clone();
-            let mut remaining_after_natural_wait = live_before.clone();
             let desktop_name = resource
                 .desktop_lease
                 .as_ref()
                 .map(|desktop| desktop.name().to_owned());
 
-            if agent_spawn_cleanup.is_some()
-                && !remaining.is_empty()
-                && !options.agent_spawn_completion_grace.is_zero()
-            {
-                let (after_natural_wait, waited_ms) = m4::wait_for_owned_process_tree_exit(
-                    &process_ids,
-                    options.agent_spawn_completion_grace,
-                );
-                natural_exit_wait_ms = waited_ms;
-                remaining_after_natural_wait = after_natural_wait;
-                completion_status_before_cleanup = agent_spawn_cleanup
-                    .as_ref()
-                    .and_then(|cleanup| cleanup.completion_status());
-            }
-
             if job_handle_dropped {
                 report.job_close_attempted = report.job_close_attempted.saturating_add(1);
             }
             drop(resource.process_job.take());
-            let (after_job_drop, _waited_ms) =
+            let (mut remaining, _waited_ms) =
                 m4::wait_for_owned_process_tree_exit(&process_ids, PROCESS_JOB_CLOSE_WAIT);
-            remaining = after_job_drop;
-            let job_close_terminated_processes =
-                !remaining_after_natural_wait.is_empty() && remaining.is_empty();
             let mut force_termination_status = None;
             if !remaining.is_empty() {
                 report.force_termination_attempted =
@@ -1785,50 +1390,6 @@ impl SessionLifecycleState {
                 let forced = m4::terminate_owned_process_tree(resource.pid);
                 force_termination_status = Some(forced.status);
                 remaining = forced.remaining_process_ids;
-            }
-            if let Some(cleanup) = &agent_spawn_cleanup {
-                if !cleanup.has_terminal_completion_status() {
-                    let status = if force_termination_status.is_some() {
-                        "session_cleanup_forced"
-                    } else if job_close_terminated_processes {
-                        "session_cleanup_job_closed"
-                    } else {
-                        "session_cleanup_no_completion"
-                    };
-                    match cleanup.write_terminal_artifact(
-                        status,
-                        &resource,
-                        &process_ids,
-                        &live_before,
-                        &remaining,
-                        natural_exit_wait_ms,
-                        job_close_terminated_processes,
-                        force_termination_status.as_deref(),
-                    ) {
-                        Ok(write_status) => {
-                            completion_artifact_cleanup_status = Some(write_status);
-                        }
-                        Err(error) => {
-                            completion_artifact_cleanup_error = Some(error);
-                        }
-                    }
-                }
-                // #900: the spawn's processes are gone (or force-terminated)
-                // by here, so its stdout stream is final — flush the
-                // transcript tail and mark the source complete.
-                match session_store_db(&self.m3_state) {
-                    Ok(db) => super::agent_transcripts::finalize_spawn_transcripts(
-                        &db,
-                        &cleanup.spawn_id,
-                        &cleanup.log_dir,
-                    ),
-                    Err(error) => tracing::error!(
-                        code = "TRANSCRIPT_TEARDOWN_FLUSH_FAILED",
-                        spawn_id = %cleanup.spawn_id,
-                        detail = %error,
-                        "teardown transcript flush could not access storage"
-                    ),
-                }
             }
             let desktop_close = resource
                 .desktop_lease
@@ -1864,19 +1425,11 @@ impl SessionLifecycleState {
                 pid: resource.pid,
                 resource_id: resource.resource_id,
                 launch_target: resource.launch_target,
-                agent_cli: resource.agent_cli,
                 registered_at_unix_ms: resource.registered_at_unix_ms,
                 process_ids_before: process_ids,
                 live_process_ids_before: live_before,
                 job_handle_dropped,
-                natural_exit_wait_ms,
                 force_termination_status,
-                completion_status_path: agent_spawn_cleanup
-                    .as_ref()
-                    .map(|cleanup| cleanup.completion_status_path.display().to_string()),
-                completion_status_before_cleanup,
-                completion_artifact_cleanup_status,
-                completion_artifact_cleanup_error,
                 desktop_name: desktop_close_name.or(desktop_name),
                 desktop_close_attempted: desktop_close
                     .as_ref()
@@ -1984,54 +1537,25 @@ impl SessionLifecycleState {
         session_id: &str,
         reason: &str,
     ) -> SessionRegistryCleanupReport {
-        let transitioned = match self.session_registry.lock() {
+        match self.session_registry.lock() {
             Ok(mut registry) => {
-                registry.record_closed_with_reason(session_id, unix_time_ms_now(), Some(reason))
+                registry.record_closed_with_reason(session_id, unix_time_ms_now(), Some(reason));
             }
             Err(_error) => {
                 return SessionRegistryCleanupReport {
                     closed_recorded: false,
                     reason_code: reason.to_owned(),
-                    journal_event_written: false,
                     failed: true,
                     error_message: Some("session registry lock poisoned".to_owned()),
                 };
             }
-        };
-        let mut report = SessionRegistryCleanupReport {
+        }
+        SessionRegistryCleanupReport {
             closed_recorded: true,
             reason_code: reason.to_owned(),
-            journal_event_written: false,
             failed: false,
             error_message: None,
-        };
-        if transitioned {
-            // Terminal lifecycle fact: journal it durably (#897). The agent's
-            // task outcome is unknown to teardown, hence `indeterminate`.
-            match self.journal_session_exited_event(session_id, reason) {
-                Ok(()) => report.journal_event_written = true,
-                Err(error) => {
-                    report.failed = true;
-                    report.error_message = Some(error);
-                }
-            }
         }
-        report
-    }
-
-    fn journal_session_exited_event(&self, session_id: &str, reason: &str) -> Result<(), String> {
-        let db = session_store_db(&self.m3_state)?;
-        let mut record = synapse_core::AgentEventRecord::new(
-            super::agent_events::unix_time_ns_now(),
-            synapse_core::AgentEventKind::Exited,
-        );
-        record.session_id = Some(session_id.to_owned());
-        record.reason_code = Some(reason.to_owned());
-        record.end_state = Some(synapse_core::AgentEndState::Indeterminate);
-        record.attributes.conversation_id = Some(session_id.to_owned());
-        super::agent_events::record_agent_event_durable(&db, &record)
-            .map(|_readback| ())
-            .map_err(|error| format!("journal session exited event: {error}"))
     }
 }
 
@@ -2331,81 +1855,6 @@ fn add_if_stale(
     }
 }
 
-/// The OS pids that prove a spawned agent is alive.
-///
-/// The inner agent process can exit before the launcher wrapper writes the
-/// terminal `completion-status.json`. Treat either process as live so cleanup
-/// cannot race ahead of the wrapper's final artifact.
-fn spawned_agent_probe_pids(read: &super::session_registry::SessionRegistryRead) -> Vec<u32> {
-    if read.closed_at_unix_ms.is_some() {
-        return Vec::new();
-    }
-    let Some(spawned_agent) = read.spawned_agent.as_ref() else {
-        return Vec::new();
-    };
-    let mut pids = Vec::new();
-    if let Some(agent_process_id) = spawned_agent.agent_process_id
-        && agent_process_id != 0
-    {
-        pids.push(agent_process_id);
-    }
-    if spawned_agent.launcher_process_id != 0 && !pids.contains(&spawned_agent.launcher_process_id)
-    {
-        pids.push(spawned_agent.launcher_process_id);
-    }
-    pids
-}
-
-/// Partitions spawned-agent registry sessions by a real liveness probe (#1238).
-///
-/// Returns `(live, exited)`: `live` is the set of session ids whose spawned
-/// agent or launcher process is still running. These are protected from
-/// idle-driven teardown so the daemon never kills an agent that is mid-work but
-/// quiet on the MCP wire. `exited` are sessions whose spawned processes are
-/// gone, still reap candidates even if no exit event reached the journal.
-/// `process_alive` is injected so the rule is unit-testable without real
-/// processes; production passes the OS process-table probe.
-fn partition_spawned_sessions<'a>(
-    reads: &'a [super::session_registry::SessionRegistryRead],
-    process_alive: &dyn Fn(u32) -> bool,
-) -> (
-    BTreeSet<String>,
-    Vec<&'a super::session_registry::SessionRegistryRead>,
-) {
-    let mut live = BTreeSet::new();
-    let mut exited = Vec::new();
-    for read in reads {
-        let pids = spawned_agent_probe_pids(read);
-        if pids.is_empty() {
-            continue;
-        }
-        if pids.iter().any(|pid| process_alive(*pid)) {
-            live.insert(read.session_id.clone());
-        } else {
-            exited.push(read);
-        }
-    }
-    (live, exited)
-}
-
-fn live_spawned_session_ids(
-    reads: &[super::session_registry::SessionRegistryRead],
-    process_alive: &dyn Fn(u32) -> bool,
-) -> BTreeSet<String> {
-    partition_spawned_sessions(reads, process_alive).0
-}
-
-fn spawned_agent_exit_reason(read: &super::session_registry::SessionRegistryRead) -> &'static str {
-    let Some(spawned) = read.spawned_agent.as_ref() else {
-        return SPAWNED_AGENT_PROCESS_EXITED_REASON;
-    };
-    if spawned_agent_completion_status(&spawned.log_dir).as_deref() == Some("ok") {
-        SPAWN_COMPLETED_REASON
-    } else {
-        SPAWNED_AGENT_PROCESS_EXITED_REASON
-    }
-}
-
 fn session_target_shutdown_readback(target: &SessionTarget) -> SessionTargetShutdownReadback {
     match target {
         SessionTarget::Window { hwnd } => SessionTargetShutdownReadback::Window { hwnd: *hwnd },
@@ -2455,42 +1904,6 @@ fn persisted_cdp_target_owner_readbacks_for_session(
 
 fn duration_millis_u64(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn reconciled_teardown_exit_reason(
-    reason: &str,
-    processes: &SessionProcessCleanupReport,
-) -> String {
-    if reason == SPAWNED_AGENT_PROCESS_EXITED_REASON && cleanup_observed_ok_completion(processes) {
-        SPAWN_COMPLETED_REASON.to_owned()
-    } else {
-        reason.to_owned()
-    }
-}
-
-fn cleanup_observed_ok_completion(processes: &SessionProcessCleanupReport) -> bool {
-    processes.items.iter().any(|item| {
-        item.tool == ACT_SPAWN_AGENT_TOOL_NAME
-            && item
-                .completion_status_path
-                .as_deref()
-                .and_then(|path| completion_status_from_file(Path::new(path)))
-                .as_deref()
-                == Some("ok")
-    })
-}
-
-fn spawned_agent_completion_status(log_dir: &str) -> Option<String> {
-    completion_status_from_file(&Path::new(log_dir).join("completion-status.json"))
-}
-
-fn completion_status_from_file(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let status = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-    status
-        .get("status")
-        .and_then(|value| value.as_str())
-        .map(ToOwned::to_owned)
 }
 
 fn session_store_db(m3_state: &SharedM3State) -> Result<Arc<Db>, String> {

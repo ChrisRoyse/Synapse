@@ -1,5 +1,11 @@
 # 09. Action Subsystem
 
+> **Removed on 2026-12-29:** activity tracking (`timeline`, `episode`, `routine`, `assist`,
+> recorder, demo recording), the agent fleet (`agent`, `task`, `workspace`, `approval`,
+> `escalation`, `cost`, `model`, local agents, notifications, terminal capture) and
+> `reality`, `verification`, `replay`, `hygiene`. The surface is now 25 tools. Passages below
+> that describe those features are historical.
+
 The `synapse-action` crate (`crates/synapse-action`) is Synapse's synthetic-input engine: it emits human-like mouse motion, keyboard input, and gamepad reports against the real OS input stack, behind a serialized actor with rate limiting, an input lease, crash recovery, and an operator panic kill-switch.
 
 **Source files covered:**

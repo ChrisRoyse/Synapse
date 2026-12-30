@@ -1,9 +1,6 @@
 use super::{
-    MODEL_SOT, SETUP_SOT, STORAGE_SOT,
-    types::{
-        ModelOperation, ModelResponse, SetupOperation, SetupResponse, StorageOperation,
-        StorageResponse,
-    },
+    SETUP_SOT, STORAGE_SOT,
+    types::{SetupOperation, SetupResponse, StorageOperation, StorageResponse},
 };
 pub(super) fn storage_response(
     operation: StorageOperation,
@@ -17,26 +14,6 @@ pub(super) fn storage_response(
         inspect: None,
         summary: None,
         gc_once: None,
-    };
-    fill(&mut response);
-    response
-}
-
-pub(super) fn model_response(
-    operation: ModelOperation,
-    readback: String,
-    fill: impl FnOnce(&mut ModelResponse),
-) -> ModelResponse {
-    let mut response = ModelResponse {
-        operation,
-        source_of_truth: MODEL_SOT.to_owned(),
-        readback_source_of_truth: readback,
-        list: None,
-        status: None,
-        probe: None,
-        register: None,
-        update: None,
-        remove: None,
     };
     fill(&mut response);
     response

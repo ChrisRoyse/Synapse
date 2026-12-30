@@ -5592,14 +5592,6 @@ impl SynapseService {
                 ),
             ));
         }
-        if self.dead_spawned_child_owner_recovery_allowed(
-            tool,
-            &requester,
-            persisted_owner_registry_read.as_ref(),
-            persisted,
-        )? {
-            return Ok(());
-        }
         if requester.agent_kind == "unknown"
             || persisted.owner_agent_kind == "unknown"
             || requester.agent_kind != persisted.owner_agent_kind
@@ -5633,97 +5625,6 @@ impl SynapseService {
             ));
         }
         Ok(())
-    }
-
-    fn dead_spawned_child_owner_recovery_allowed(
-        &self,
-        tool: &str,
-        requester: &super::session_registry::SessionRegistryRead,
-        owner_read: Option<&super::session_registry::SessionRegistryRead>,
-        persisted: &PersistedCdpTargetOwner,
-    ) -> Result<bool, ErrorData> {
-        let Some(owner_read) = owner_read else {
-            return Ok(false);
-        };
-        let Some(spawned) = owner_read.spawned_agent.as_ref() else {
-            return Ok(false);
-        };
-        if spawned.started_by_session_id.as_deref() != Some(requester.session_id.as_str()) {
-            return Ok(false);
-        }
-
-        let mut probe_pids = Vec::new();
-        if let Some(agent_pid) = spawned.agent_process_id
-            && agent_pid != 0
-        {
-            probe_pids.push(agent_pid);
-        }
-        if spawned.launcher_process_id != 0 && !probe_pids.contains(&spawned.launcher_process_id) {
-            probe_pids.push(spawned.launcher_process_id);
-        }
-        if probe_pids.is_empty() {
-            return Err(mcp_error(
-                error_codes::ACTION_TARGET_INVALID,
-                format!(
-                    "{tool} refused recovered target {:?}: spawned child owner has no recorded process ids for lineage cleanup",
-                    persisted.owner.cdp_target_id
-                ),
-            ));
-        }
-        let live_pids = probe_pids
-            .iter()
-            .copied()
-            .filter(|pid| crate::m4::process_exists(*pid))
-            .collect::<Vec<_>>();
-        if !live_pids.is_empty() {
-            return Err(mcp_error(
-                error_codes::ACTION_TARGET_INVALID,
-                format!(
-                    "{tool} refused recovered target {:?}: spawned child owner is still live; live_process_ids={live_pids:?}",
-                    persisted.owner.cdp_target_id
-                ),
-            ));
-        }
-        let owner_in_flight = match crate::daemon_lifecycle::in_flight_tool_calls_for_session(
-            &persisted.owner_session_id,
-        ) {
-            Ok(calls) => calls,
-            Err(error) => {
-                return Err(mcp_error(
-                    error_codes::TOOL_INTERNAL_ERROR,
-                    format!("read daemon lifecycle in-flight tool calls: {error:#}"),
-                ));
-            }
-        };
-        if !owner_in_flight.is_empty() {
-            return Err(mcp_error(
-                error_codes::ACTION_TARGET_INVALID,
-                format!(
-                    "{tool} refused recovered target {:?}: spawned child owner has in-flight tool calls",
-                    persisted.owner.cdp_target_id
-                ),
-            ));
-        }
-        let lease_status = synapse_action::lease::status();
-        if lease_status.owner_session_id.as_deref() == Some(persisted.owner_session_id.as_str()) {
-            return Err(mcp_error(
-                error_codes::ACTION_TARGET_INVALID,
-                format!(
-                    "{tool} refused recovered target {:?}: spawned child owner holds the foreground input lease",
-                    persisted.owner.cdp_target_id
-                ),
-            ));
-        }
-        tracing::info!(
-            code = "CDP_TARGET_OWNER_DEAD_SPAWNED_CHILD_RECOVERY_ALLOWED",
-            session_id = %requester.session_id,
-            owner_session_id = %persisted.owner_session_id,
-            spawn_id = %spawned.spawn_id,
-            owner_lifecycle = %owner_read.lifecycle,
-            probe_pids = ?probe_pids,
-            "readback=session_registry+process_table edge=dead_spawned_child_lineage"
-        );
-        Ok(true)
     }
 
     fn current_session_registry_read(

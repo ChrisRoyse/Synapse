@@ -821,7 +821,7 @@ fn handle_operator_hotkey(
         elapsed_ms = immediate.elapsed_ms,
         within_budget = immediate.within_budget,
         k1_safety_terminal,
-        "operator hotkey fired release_all, disabled reflexes, and queued K2 fleet kill"
+        "operator hotkey fired release_all, disabled reflexes, and queued the second-stage stop"
     );
     let service = service.clone();
     let task_id = reserve_operator_panic_k2_task(operator_panic_generation);
@@ -865,7 +865,7 @@ fn handle_operator_hotkey(
                         .and_then(|data| data.get("code"))
                         .and_then(serde_json::Value::as_str);
                     let detail = format!(
-                        "K2 fleet kill failed: error_code={error_code:?}; detail={}",
+                        "second-stage stop failed: error_code={error_code:?}; detail={}",
                         error.message
                     );
                     tracing::error!(
@@ -874,7 +874,7 @@ fn handle_operator_hotkey(
                         operator_panic_generation,
                         error_code = ?error_code,
                         detail = %error.message,
-                        "operator hotkey K2 fleet kill task failed"
+                        "operator hotkey second-stage stop task failed"
                     );
                     Some(detail)
                 }
@@ -898,7 +898,7 @@ fn handle_operator_hotkey(
                 code = "MCP_OPERATOR_PANIC_K2_SPAWN_PANICKED",
                 task_id,
                 operator_panic_generation,
-                "operator hotkey K2 fleet kill could not be spawned; no JoinHandle was returned"
+                "operator hotkey second-stage stop could not be spawned; no JoinHandle was returned"
             );
         }
     }

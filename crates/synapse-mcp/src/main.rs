@@ -52,7 +52,6 @@
         clippy::unwrap_used
     )
 )]
-mod approval_protocol;
 mod chrome_debugger_bridge;
 mod connect;
 mod daemon_lifecycle;
@@ -60,13 +59,11 @@ mod desktop_worker;
 mod doctor;
 mod emitter_shutdown;
 mod http;
-mod local_agent;
 mod m1;
 mod m2;
 mod m3;
 mod m4;
 mod safety;
-mod secret_crypto;
 mod server;
 mod single_instance;
 mod stdio_eof;
@@ -104,14 +101,10 @@ enum Mode {
     Connect,
     /// Chrome native-messaging host for the bundled debugger extension.
     ChromeNativeHost,
-    /// Internal protocol-activation child for actionable approval toasts.
-    ApprovalProtocol,
     /// Internal child process bound to a hidden desktop for UIA/PrintWindow work.
     DesktopWorker,
     /// Enumerate/classify synapse-mcp processes; with --kill-stray, clean them.
     Doctor,
-    /// Run a registry-backed local model as a Synapse MCP client/agent.
-    LocalAgent,
 }
 
 #[derive(Debug, Parser)]
@@ -193,8 +186,6 @@ struct Cli {
         help = "Origin used only for explicit --mode chrome-native-host diagnostics. Chrome native messaging normally passes the real origin as argv[1]."
     )]
     chrome_native_origin: String,
-    #[arg(long, hide = true)]
-    approval_uri: Option<String>,
     #[arg(long, value_enum, hide = true)]
     desktop_worker_op: Option<desktop_worker::DesktopWorkerOp>,
     #[arg(long, hide = true)]
@@ -209,57 +200,6 @@ struct Cli {
     desktop_worker_json: Option<PathBuf>,
     #[arg(long, hide = true)]
     desktop_worker_bgra: Option<PathBuf>,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_MODEL", value_name = "NAME")]
-    local_agent_model: Option<String>,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_TASK", value_name = "TEXT")]
-    local_agent_task: Option<String>,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_TASK_FILE", value_name = "PATH")]
-    local_agent_task_file: Option<PathBuf>,
-    #[arg(
-        long,
-        env = "SYNAPSE_LOCAL_AGENT_MCP_URL",
-        default_value = "http://127.0.0.1:7700/mcp"
-    )]
-    local_agent_mcp_url: String,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_SPAWN_ID", value_name = "ID")]
-    local_agent_spawn_id: Option<String>,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_LOG_DIR", value_name = "PATH")]
-    local_agent_log_dir: Option<PathBuf>,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_TARGET_JSON", value_name = "JSON")]
-    local_agent_target_json: Option<String>,
-    // Computer-use tasks (open an app, take several actions, verify) need many
-    // model turns; 8 was far too few to finish anything beyond a single action.
-    // The per-turn wall-clock `--local-agent-timeout-ms` guard is the real
-    // safety bound, so a generous turn budget is safe. Override per-run with
-    // SYNAPSE_LOCAL_AGENT_MAX_TURNS.
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_MAX_TURNS", default_value_t = 40)]
-    local_agent_max_turns: u32,
-    #[arg(
-        long,
-        env = "SYNAPSE_LOCAL_AGENT_TIMEOUT_MS",
-        default_value_t = 120_000
-    )]
-    local_agent_timeout_ms: u64,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_HOLD_OPEN_MS", default_value_t = 0)]
-    local_agent_hold_open_ms: u64,
-    #[arg(
-        long,
-        env = "SYNAPSE_LOCAL_AGENT_CONTEXT_CHAR_LIMIT",
-        default_value_t = 120_000
-    )]
-    local_agent_context_char_limit: usize,
-    #[arg(
-        long,
-        env = "SYNAPSE_LOCAL_AGENT_TOOL_PARSE_RETRY_LIMIT",
-        default_value_t = 2
-    )]
-    local_agent_tool_parse_retry_limit: u32,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_NO_STREAM")]
-    local_agent_no_stream: bool,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_ALLOW_NON_LOOPBACK")]
-    local_agent_allow_non_loopback: bool,
-    #[arg(long, env = "SYNAPSE_LOCAL_AGENT_TRUSTED_UNATTENDED_EXACT_CONTRACT")]
-    local_agent_trusted_unattended_exact_contract: bool,
 }
 
 impl Cli {
@@ -368,15 +308,6 @@ async fn run() -> anyhow::Result<ExitCode> {
         drop(telemetry_guard);
         return result;
     }
-    if matches!(cli.mode, Mode::ApprovalProtocol) {
-        let approval_uri = cli
-            .approval_uri
-            .as_deref()
-            .context("--approval-uri is required for --mode approval-protocol")?;
-        let result = approval_protocol::run_protocol_activation(approval_uri).await;
-        drop(telemetry_guard);
-        return result;
-    }
     if matches!(cli.mode, Mode::DesktopWorker) {
         let code = desktop_worker::run_worker_from_cli(desktop_worker::DesktopWorkerCli {
             op: cli.desktop_worker_op,
@@ -389,28 +320,6 @@ async fn run() -> anyhow::Result<ExitCode> {
         })?;
         drop(telemetry_guard);
         return Ok(code);
-    }
-    if matches!(cli.mode, Mode::LocalAgent) {
-        let result = local_agent::run_from_cli(local_agent::LocalAgentCli {
-            model_name: cli.local_agent_model.clone(),
-            task: cli.local_agent_task.clone(),
-            task_file: cli.local_agent_task_file.clone(),
-            mcp_url: cli.local_agent_mcp_url.clone(),
-            spawn_id: cli.local_agent_spawn_id.clone(),
-            log_dir: cli.local_agent_log_dir.clone(),
-            target_json: cli.local_agent_target_json.clone(),
-            max_turns: cli.local_agent_max_turns,
-            timeout_ms: cli.local_agent_timeout_ms,
-            hold_open_ms: cli.local_agent_hold_open_ms,
-            context_char_limit: cli.local_agent_context_char_limit,
-            tool_parse_retry_limit: cli.local_agent_tool_parse_retry_limit,
-            no_stream: cli.local_agent_no_stream,
-            allow_non_loopback: cli.local_agent_allow_non_loopback,
-            trusted_unattended_exact_contract: cli.local_agent_trusted_unattended_exact_contract,
-        })
-        .await;
-        drop(telemetry_guard);
-        return result;
     }
 
     let dpi_awareness = synapse_capture::init_process_dpi_awareness()
@@ -473,14 +382,9 @@ async fn run() -> anyhow::Result<ExitCode> {
             drop(telemetry_guard);
             Ok(code)
         }
-        Mode::Connect
-        | Mode::ChromeNativeHost
-        | Mode::ApprovalProtocol
-        | Mode::DesktopWorker
-        | Mode::Doctor
-        | Mode::LocalAgent => {
+        Mode::Connect | Mode::ChromeNativeHost | Mode::DesktopWorker | Mode::Doctor => {
             unreachable!(
-                "connect, chrome-native-host, approval-protocol, desktop-worker, doctor, and local-agent modes are handled before daemon setup"
+                "connect, chrome-native-host, desktop-worker and doctor modes are handled before daemon setup"
             )
         }
     }

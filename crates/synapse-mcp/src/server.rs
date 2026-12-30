@@ -21,7 +21,7 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use synapse_action::{ActionHandle, ActionStateSnapshot, RecordingBackend};
 use synapse_core::{Health, SubsystemHealth, error_codes};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -86,24 +86,11 @@ use crate::{
     },
     m3::{
         M3ServiceConfig, SharedM3State,
-        approvals::{
-            ApprovalDecideParams, ApprovalDecideResponse, ApprovalListParams, ApprovalListResponse,
-            ApprovalRequestParams, ApprovalRequestResponse, ApprovalToastDelivery, decide_approval,
-            list_approvals, prepare_activation_links, request_approval,
-            update_approval_toast_state,
-        },
         audio::{
             AudioTailParams, AudioTailResponse, AudioTranscribeParams, AudioTranscribeResponse,
             populate_audio_summary, tail_audio, transcribe_audio,
         },
         audit_export::{AuditExportBundleParams, AuditExportBundleResponse, export_audit_bundle},
-        local_models::{
-            LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
-            LocalModelProbeResponse, LocalModelRegisterParams, LocalModelRegisterResponse,
-            LocalModelRemoveParams, LocalModelRemoveResponse, LocalModelUpdateParams,
-            LocalModelUpdateResponse, list_local_models, probe_local_model, register_local_model,
-            remove_local_model, update_local_model,
-        },
         permissions::{RequiredPermissions, authorization_error},
         profile::{
             ProfileActivateParams, ProfileActivateResponse, ProfileListParams, ProfileListResponse,
@@ -156,10 +143,7 @@ use crate::{
         ActComboParams, ActComboResponse, ActLaunchParams, ActLaunchResponse,
         ActRunShellCancelResponse, ActRunShellJobIdParams, ActRunShellParams, ActRunShellResponse,
         ActRunShellStartParams, ActRunShellStartResponse, ActRunShellStatusParams,
-        ActRunShellStatusResponse, ActSpawnAgentCli, ActSpawnAgentLogPaths, ActSpawnAgentParams,
-        ActSpawnAgentRequest, ActSpawnAgentResponse, ActSpawnAgentTarget,
-        AgentSpawnTaskStartedParams, AgentSpawnTaskStartedResponse, LaunchWindowState,
-        M4ServiceConfig, MAX_AGENT_SPAWN_WAIT_TIMEOUT_MS, RunShellAuthorization,
+        ActRunShellStatusResponse, LaunchWindowState, M4ServiceConfig, RunShellAuthorization,
         ShellExecutionContext, assign_owned_process_job, authorize_run_shell,
         authorize_run_shell_start, cancel_shell_job, execute_combo_with_boundary,
         launch_for_session_with_boundary, launch_process_history_row,
@@ -170,35 +154,14 @@ use crate::{
         run_shell_idempotency_reservation_row, run_shell_idempotency_row_key,
         run_shell_request_details, run_shell_start_request_details,
         shell_execution_context_for_session, shell_job_status,
-        start_authorized_shell_job_with_boundary, validate_agent_spawn_params,
-        validate_run_shell_execution_plan,
+        start_authorized_shell_job_with_boundary, validate_run_shell_execution_plan,
     },
 };
 
 mod action_audit;
 mod action_preflight;
-pub(crate) mod agent_control;
-pub(crate) mod agent_cost;
-pub(crate) mod agent_event_ingress;
-pub(crate) mod agent_events;
-mod agent_facades;
-mod agent_mailbox;
-pub(crate) mod agent_query;
-pub(crate) mod agent_state;
-pub(crate) mod agent_stats;
-pub(crate) mod agent_tasks;
-pub(crate) mod agent_templates;
-pub(crate) mod agent_transcripts;
-pub(crate) mod ambient_agents;
-mod approval_facades;
 mod audit_context;
 mod audit_facade;
-pub(crate) mod codex_app_server_bridge;
-pub(crate) mod command_audit;
-mod context;
-pub(crate) use context::{
-    APPROVAL_DECISION_EVENT_KIND, APPROVAL_REQUEST_EVENT_KIND, APPROVAL_TIMEOUT_EVENT_KIND,
-};
 mod background_router;
 mod browser_assert;
 mod browser_batch;
@@ -214,8 +177,10 @@ mod browser_network;
 mod browser_reading;
 mod browser_storage;
 mod capture_gif;
+pub(crate) mod command_audit;
+mod context;
 pub(crate) mod drain;
-pub(crate) mod escalation;
+mod emergency_stop;
 mod handler;
 mod health;
 mod injection_scan;
@@ -225,12 +190,9 @@ mod m1_tools;
 mod m2_tools;
 mod m3_tools;
 pub(crate) mod m4_tools;
-mod notify_tools;
 mod operational_facades;
 pub(crate) mod operator_panic_boundary;
 mod param_hints;
-mod permission_gate;
-pub(crate) mod permission_policy;
 mod privacy_facade;
 mod schema_sanitize;
 pub(crate) mod session_continuity;
@@ -239,10 +201,8 @@ pub(crate) mod session_registry;
 mod session_tools;
 pub(crate) mod target_claims;
 mod target_policy;
-pub(crate) mod terminal_capture;
 mod tool_profiles;
 pub(crate) mod url_redaction;
-mod workspace_blackboard;
 
 use session_registry::{SessionRegistry, SharedSessionRegistry};
 use target_claims::SharedTargetClaims;
@@ -591,7 +551,6 @@ pub struct SynapseService {
     cdp_target_owners: SharedCdpTargetOwners,
     session_clipboards: SharedSessionClipboardBuffers,
     session_registry: SharedSessionRegistry,
-    mailbox_notify: Arc<Notify>,
     target_claims: SharedTargetClaims,
     session_authority_gates: SharedSessionAuthorityGates,
     authority_finalizers: AuthorityFinalizerSupervisor,
@@ -622,7 +581,6 @@ impl SynapseService {
             cdp_target_owners: Arc::new(Mutex::new(HashMap::new())),
             session_clipboards: new_session_clipboards(),
             session_registry: Arc::new(Mutex::new(SessionRegistry::default())),
-            mailbox_notify: Arc::new(Notify::new()),
             target_claims: Arc::new(Mutex::new(target_claims::TargetClaimRegistry::default())),
             session_authority_gates: Arc::new(Mutex::new(HashMap::new())),
             authority_finalizers: AuthorityFinalizerSupervisor::default(),
@@ -664,7 +622,6 @@ impl SynapseService {
             cdp_target_owners: Arc::new(Mutex::new(HashMap::new())),
             session_clipboards: new_session_clipboards(),
             session_registry: Arc::new(Mutex::new(SessionRegistry::default())),
-            mailbox_notify: Arc::new(Notify::new()),
             target_claims: Arc::new(Mutex::new(target_claims::TargetClaimRegistry::default())),
             session_authority_gates: Arc::new(Mutex::new(HashMap::new())),
             authority_finalizers: AuthorityFinalizerSupervisor::default(),
@@ -706,7 +663,6 @@ impl SynapseService {
             cdp_target_owners: Arc::new(Mutex::new(HashMap::new())),
             session_clipboards: new_session_clipboards(),
             session_registry: Arc::new(Mutex::new(SessionRegistry::default())),
-            mailbox_notify: Arc::new(Notify::new()),
             target_claims: Arc::new(Mutex::new(target_claims::TargetClaimRegistry::default())),
             session_authority_gates: Arc::new(Mutex::new(HashMap::new())),
             authority_finalizers: AuthorityFinalizerSupervisor::default(),
@@ -1411,10 +1367,6 @@ impl SynapseService {
         &self.session_registry
     }
 
-    pub(crate) fn mailbox_notify_handle(&self) -> Arc<Notify> {
-        Arc::clone(&self.mailbox_notify)
-    }
-
     /// Resolves the session's active target, if any. The cloned value is
     /// returned after the map guard is dropped.
     pub(crate) fn session_target(
@@ -1490,26 +1442,12 @@ impl SynapseService {
             + Self::m2_tool_router()
             + Self::lease_tool_router()
             + Self::session_tool_router()
-            + Self::agent_mailbox_tool_router()
-            + Self::agent_cost_tool_router()
-            + Self::cost_facade_tool_router()
-            + Self::agent_stats_tool_router()
-            + Self::agent_query_tool_router()
-            + Self::agent_control_tool_router()
-            + Self::agent_template_tool_router()
-            + Self::agent_task_tool_router()
-            + Self::agent_facade_tool_router()
-            + Self::approval_facade_tool_router()
             + Self::audit_facade_tool_router()
             + Self::privacy_facade_tool_router()
             + Self::operational_facade_tool_router()
-            + Self::workspace_blackboard_tool_router()
             + Self::target_claim_tool_router()
             + Self::m3_tool_router()
             + Self::m4_tool_router()
-            + Self::notify_tool_router()
-            + Self::permission_gate_tool_router()
-            + Self::escalation_tool_router()
             + Self::background_router_tool_router()
             + Self::browser_batch_tool_router()
             + Self::capture_gif_tool_router()

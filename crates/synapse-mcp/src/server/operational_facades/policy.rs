@@ -3,15 +3,6 @@ use rmcp::{RoleServer, service::RequestContext};
 use crate::server::{ErrorData, SynapseService, tool_profiles::ToolProfileKind};
 
 use super::errors::facade_policy_error;
-pub(super) fn session_or_stdio(
-    request_context: &RequestContext<RoleServer>,
-) -> Result<String, ErrorData> {
-    Ok(
-        crate::server::context::mcp_session_id_from_request_context(request_context)?
-            .unwrap_or_else(|| "stdio".to_owned()),
-    )
-}
-
 pub(super) fn require_maintenance_profile(
     service: &SynapseService,
     request_context: &RequestContext<RoleServer>,

@@ -7,7 +7,7 @@ use super::{
     activate_profile, apply_profile_runtime_config_in_state, authorization_error, error_codes,
     mcp_error,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -38,16 +38,11 @@ type M2ReleaseAllContext = (
 const PROFILE_CHANGED_KIND: &str = "profile-changed";
 const SCOPE_TRANSITIONED_KIND: &str = "scope-transitioned";
 const SCOPE_TRANSITION_BUDGET: Duration = Duration::from_millis(200);
-pub(crate) const APPROVAL_REQUEST_EVENT_KIND: &str = "approval_request";
-pub(crate) const APPROVAL_DECISION_EVENT_KIND: &str = "approval_decision";
-pub(crate) const APPROVAL_TIMEOUT_EVENT_KIND: &str = "approval_timeout";
 const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
 // Match observe's default shallow tree so targets selected from an observation
 // can be resolved on scheduler ticks without requiring a deep UIA walk.
 const AIM_TRACK_TARGET_SOURCE_DEPTH: u32 = 2;
 static NEXT_PROFILE_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
-static NEXT_APPROVAL_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
-
 impl SynapseService {
     pub(super) fn m1_state(&self) -> Result<MutexGuard<'_, M1State>, ErrorData> {
         self.m1_state.lock().map_err(|_err| {
@@ -466,194 +461,6 @@ impl SynapseService {
                     "M3 service state lock poisoned while reading HTTP bind address",
                 )
             })
-    }
-
-    pub(crate) fn approval_queue_snapshot(
-        &self,
-        kind: Option<crate::m3::approvals::ApprovalKind>,
-    ) -> Result<Vec<crate::m3::approvals::ApprovalQueueItem>, ErrorData> {
-        let db = self.m3_storage()?;
-        crate::m3::approvals::approval_snapshot(&db, kind)
-    }
-
-    pub(crate) fn publish_approval_queue_event(
-        &self,
-        kind: &'static str,
-        approval_id: &str,
-        status: Option<&str>,
-        by_session: &str,
-        trigger: &'static str,
-        extra: serde_json::Value,
-    ) {
-        let event_seq = NEXT_APPROVAL_EVENT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let event = Event {
-            seq: event_seq,
-            at: Utc::now(),
-            source: EventSource::System,
-            kind: kind.to_owned(),
-            data: json!({
-                "approval_id": approval_id,
-                "status": status,
-                "by_session": by_session,
-                "trigger": trigger,
-                "source_of_truth": "CF_KV approval queue rows plus approval audit rows",
-                "extra": extra,
-            }),
-            correlations: Vec::new(),
-        };
-        match self.sse_state() {
-            Ok(sse_state) => {
-                let report = sse_state.event_bus().publish(event);
-                tracing::debug!(
-                    code = "APPROVAL_QUEUE_EVENT_PUBLISHED",
-                    kind,
-                    approval_id,
-                    status = status.unwrap_or(""),
-                    trigger,
-                    matched = report.matched,
-                    queued = report.queued,
-                    dropped = report.dropped,
-                    event_seq,
-                    "approval queue SSE event published"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    code = "APPROVAL_QUEUE_EVENT_PUBLISH_FAILED",
-                    kind,
-                    approval_id,
-                    trigger,
-                    detail = %error.message,
-                    "approval queue changed but SSE event could not be published"
-                );
-            }
-        }
-    }
-
-    pub(crate) fn acked_open_attention_anchors_snapshot(
-        &self,
-    ) -> Result<BTreeSet<String>, ErrorData> {
-        let db = self.m3_storage()?;
-        Ok(super::escalation::acked_open_attention_anchors(&db)?
-            .into_iter()
-            .collect())
-    }
-
-    pub(crate) fn local_model_registry_snapshot(
-        &self,
-    ) -> Result<Vec<crate::m3::local_models::LocalModelRegistryRow>, ErrorData> {
-        let db = self.m3_storage()?;
-        crate::m3::local_models::local_model_snapshot(&db)
-    }
-
-    pub(crate) fn approval_decide_from_activation(
-        &self,
-        params: &crate::m3::approvals::ApprovalActivationParams,
-        by_session: &str,
-    ) -> Result<crate::m3::approvals::ApprovalActivationDecisionResponse, ErrorData> {
-        let db = self.m3_storage()?;
-        let command_payload = approval_activation_command_payload(params);
-        let command_before = json!({
-            "source_of_truth": "CF_KV approval queue rows plus approval activation/audit rows",
-            "approval_id": &params.approval_id,
-            "activation_id": &params.activation_id,
-        });
-        self.command_audit_intent(
-            super::command_audit::CommandAuditInput::mcp(
-                "approval_activate",
-                "approval_decision",
-                Some(by_session.to_owned()),
-                Some(by_session.to_owned()),
-                command_payload.clone(),
-                command_before.clone(),
-                Value::Null,
-                "pending",
-            )
-            .with_channel("approval_activation"),
-        )?;
-        let result = match crate::m3::approvals::decide_approval_from_activation(
-            &db, params, by_session,
-        ) {
-            Ok(response) => {
-                super::permission_gate::signal_decision(&params.approval_id);
-                match super::escalation::ack_from_approval_item_decision(
-                    &db,
-                    &response.decision.item,
-                    params.decision.as_str(),
-                    response.decision.item.decision_note.as_deref(),
-                    by_session,
-                    super::session_registry::unix_time_ms_now(),
-                ) {
-                    Ok(_maybe_escalation) => Ok(response),
-                    Err(error) => {
-                        tracing::error!(
-                            code = "ESCALATION_APPROVAL_ACTIVATION_ACK_FAILED",
-                            approval_id = %params.approval_id,
-                            activation_id = %params.activation_id,
-                            decision = %params.decision,
-                            detail = %error.message,
-                            "approval activation decided durable queue row but failed to acknowledge linked escalation"
-                        );
-                        Err(error)
-                    }
-                }
-            }
-            Err(error) => Err(error),
-        };
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "approval_activate",
-                    "approval_decision",
-                    Some(by_session.to_owned()),
-                    Some(by_session.to_owned()),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV approval queue rows plus approval activation/audit rows",
-                        "approval_id": &response.decision.approval_id,
-                        "activation_id": &response.activation_id,
-                        "before_status": response.decision.before_status.as_str(),
-                        "after_status": response.decision.after_status.as_str(),
-                        "activation_row": &response.activation_row,
-                    }),
-                    "ok",
-                )
-                .with_channel("approval_activation"),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "approval_activate",
-                    "approval_decision",
-                    Some(by_session.to_owned()),
-                    Some(by_session.to_owned()),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV approval queue rows plus approval activation/audit rows",
-                    }),
-                    "error",
-                )
-                .with_channel("approval_activation")
-                .with_error(super::command_audit::command_audit_error_from_error_data(error)),
-            )?,
-        };
-        if let Ok(response) = &result {
-            self.publish_approval_queue_event(
-                APPROVAL_DECISION_EVENT_KIND,
-                &response.decision.approval_id,
-                Some(response.decision.after_status.as_str()),
-                by_session,
-                "approval_activate",
-                json!({
-                    "activation_id": &response.activation_id,
-                    "before_status": response.decision.before_status.as_str(),
-                    "after_status": response.decision.after_status.as_str(),
-                    "activation_row": &response.activation_row,
-                }),
-            );
-        }
-        result
     }
 
     fn install_aim_track_target_source(
@@ -1428,19 +1235,6 @@ fn m3_state_error(error: &anyhow::Error) -> ErrorData {
         synapse_core::error_codes::TOOL_INTERNAL_ERROR,
         error.to_string(),
     )
-}
-
-fn approval_activation_command_payload(
-    params: &crate::m3::approvals::ApprovalActivationParams,
-) -> Value {
-    json!({
-        "bind": &params.bind,
-        "approval_id": &params.approval_id,
-        "activation_id": &params.activation_id,
-        "token_sha256": crate::m3::approvals::activation_token_sha256(&params.token),
-        "decision": &params.decision,
-        "snooze_ms": params.snooze_ms,
-    })
 }
 
 #[cfg(debug_assertions)]

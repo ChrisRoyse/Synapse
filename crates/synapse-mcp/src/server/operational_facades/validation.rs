@@ -5,11 +5,8 @@ use synapse_core::error_codes;
 use crate::server::ErrorData;
 
 use super::{
-    MODEL_TOOL, SETUP_TOOL, STORAGE_TOOL,
-    types::{
-        ModelParams, SetupOperation, SetupParams, StorageParams, TelemetryOperation,
-        TelemetryParams,
-    },
+    SETUP_TOOL, STORAGE_TOOL,
+    types::{SetupOperation, SetupParams, StorageParams, TelemetryOperation, TelemetryParams},
 };
 pub(super) fn validate_storage_params(params: &StorageParams) -> Result<(), ErrorData> {
     validate_exact_spec(
@@ -19,21 +16,6 @@ pub(super) fn validate_storage_params(params: &StorageParams) -> Result<(), Erro
             ("inspect", params.inspect.is_some()),
             ("summary", params.summary.is_some()),
             ("gc_once", params.gc_once.is_some()),
-        ],
-    )
-}
-
-pub(super) fn validate_model_params(params: &ModelParams) -> Result<(), ErrorData> {
-    validate_exact_spec(
-        MODEL_TOOL,
-        params.operation.as_str(),
-        &[
-            ("list", params.list.is_some()),
-            ("status", params.status.is_some()),
-            ("probe", params.probe.is_some()),
-            ("register", params.register.is_some()),
-            ("update", params.update.is_some()),
-            ("remove", params.remove.is_some()),
         ],
     )
 }

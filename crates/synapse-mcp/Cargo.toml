@@ -38,7 +38,6 @@ regex.workspace = true
 reqwest.workspace = true
 sse-stream.workspace = true
 schemars.workspace = true
-portable-pty = "0.9.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

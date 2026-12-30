@@ -74,7 +74,6 @@ mod tray {
 
     #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
     struct TraySnapshot {
-        pending_approvals: usize,
         active_sessions: usize,
         lease_holder: Option<String>,
         daemon_pid: Option<u32>,
@@ -82,10 +81,7 @@ mod tray {
 
     impl TraySnapshot {
         fn tip(&self) -> String {
-            format!(
-                "Synapse connected; approvals {}; sessions {}",
-                self.pending_approvals, self.active_sessions
-            )
+            format!("Synapse connected; sessions {}", self.active_sessions)
         }
     }
 
@@ -349,10 +345,6 @@ mod tray {
             DaemonState::Connected(snapshot) => {
                 append_disabled(
                     menu,
-                    &format!("Pending approvals: {}", snapshot.pending_approvals),
-                )?;
-                append_disabled(
-                    menu,
                     &format!("Active sessions: {}", snapshot.active_sessions),
                 )?;
                 append_disabled(
@@ -470,31 +462,10 @@ mod tray {
     }
 
     fn parse_snapshot(health: &HealthResponse, state: &TrayState) -> TraySnapshot {
-        let pending_approvals = state
-            .approvals
-            .data
-            .get("rows")
-            .and_then(serde_json::Value::as_array)
-            .map_or(0, |rows| {
-                rows.iter()
-                    .filter(|row| {
-                        row.get("item")
-                            .and_then(|item| item.get("status"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some("pending")
-                    })
-                    .count()
-            });
         let session_data = &state.sessions.data;
         let active_sessions = session_data
-            .get("attached_agent_registry")
-            .and_then(|registry| registry.get("exact_live_count"))
+            .get("total_count")
             .and_then(serde_json::Value::as_u64)
-            .or_else(|| {
-                session_data
-                    .get("total_count")
-                    .and_then(serde_json::Value::as_u64)
-            })
             .and_then(|count| usize::try_from(count).ok())
             .unwrap_or(0);
         let lease_holder = state
@@ -504,7 +475,6 @@ mod tray {
             .and_then(serde_json::Value::as_str)
             .map(ToOwned::to_owned);
         TraySnapshot {
-            pending_approvals,
             active_sessions,
             lease_holder,
             daemon_pid: health.pid,
@@ -520,7 +490,6 @@ mod tray {
     #[derive(Deserialize)]
     struct TrayState {
         sessions: TrayPanel,
-        approvals: TrayPanel,
         #[serde(default)]
         lease: TrayPanel,
     }

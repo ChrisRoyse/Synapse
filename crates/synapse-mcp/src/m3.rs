@@ -1,9 +1,7 @@
 pub(crate) mod a11y_events;
-pub mod approvals;
 pub mod audio;
 pub mod audit_export;
 pub mod audit_retention;
-pub mod local_models;
 pub mod permissions;
 pub mod profile;
 pub mod profile_authoring;
@@ -558,11 +556,6 @@ pub fn default_db_path() -> PathBuf {
     local_synapse_dir().join("db")
 }
 
-#[must_use]
-pub fn default_daemon_db_path() -> PathBuf {
-    local_synapse_dir().join("db-daemon")
-}
-
 fn local_synapse_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map_or_else(std::env::temp_dir, PathBuf::from)
@@ -581,7 +574,7 @@ impl M3ToolStub {
 }
 
 #[must_use]
-pub const fn m3_tool_stubs() -> [M3ToolStub; 37] {
+pub const fn m3_tool_stubs() -> [M3ToolStub; 29] {
     [
         subscribe::subscribe(),
         subscribe::subscribe_cancel(),
@@ -607,14 +600,6 @@ pub const fn m3_tool_stubs() -> [M3ToolStub; 37] {
         audit_export::audit_export_bundle(),
         audio::audio_tail(),
         audio::audio_transcribe(),
-        approvals::approval_request(),
-        approvals::approval_list(),
-        approvals::approval_decide(),
-        local_models::local_model_register(),
-        local_models::local_model_list(),
-        local_models::local_model_update(),
-        local_models::local_model_remove(),
-        local_models::local_model_probe(),
         storage::storage_inspect(),
         storage::storage_put_probe_rows(),
         storage::storage_gc_once(),

@@ -1,5 +1,11 @@
 # Synapse MCP Tool-Surface Audit — issue #1348
 
+> **Removed on 2026-12-29:** activity tracking (`timeline`, `episode`, `routine`, `assist`,
+> recorder, demo recording), the agent fleet (`agent`, `task`, `workspace`, `approval`,
+> `escalation`, `cost`, `model`, local agents, notifications, terminal capture) and
+> `reality`, `verification`, `replay`, `hygiene`. The surface is now 25 tools. Passages below
+> that describe those features are historical.
+
 **Goal:** shrink the MCP (currently **245 tools**, `crates/synapse-mcp/tests/snapshots/m4_tools_list__m4_tools_list.snap`) while raising real capability, by (1) consolidating where N tools do one job, and (2) deleting/rewiring tools and internal tiers that don't actually change real state.
 
 Every claim cites `file:line` under the repo root. This document is the analysis deliverable for the epic; the consolidations/removals are tracked as child work in the issue.

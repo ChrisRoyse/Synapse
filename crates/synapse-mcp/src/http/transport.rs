@@ -21,7 +21,7 @@ use axum::{
     extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
     middleware,
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use futures_util::future::join_all;
@@ -222,7 +222,7 @@ fn usize_metric_value(value: usize) -> f64 {
 
 fn normalized_http_metric_path(path: &str) -> String {
     match path {
-        "/mcp" | "/health" | "/agent-events" | "/events" => path.to_owned(),
+        "/mcp" | "/health" | "/events" => path.to_owned(),
         "" => "/".to_owned(),
         _ => "__other__".to_owned(),
     }
@@ -251,9 +251,6 @@ struct HttpState {
     drain_state: crate::server::drain::DaemonDrainState,
     active_http_sockets: ActiveHttpSockets,
     sse_state: SseState,
-    /// Journal handle for the push-telemetry ingress (#899); the same DB the
-    /// MCP session store writes through.
-    agent_events_db: Arc<Db>,
 }
 
 struct HttpRouterRuntime {
@@ -270,9 +267,6 @@ struct DaemonShutdownInputCleanupReport {
     authority_finalizer_drain_readback: Option<crate::server::AuthorityFinalizerDrainReadback>,
     authority_finalizer_drain_error: Option<String>,
     active_sessions_before: usize,
-    live_spawn_snapshot_read_before: bool,
-    live_spawn_snapshot_error: Option<String>,
-    live_spawn_sessions_before: usize,
     close_candidate_sessions_before: usize,
     input_owner_snapshot_read_before: bool,
     input_owner_session_ids_before: Vec<String>,
@@ -304,8 +298,6 @@ impl DaemonShutdownInputCleanupReport {
     fn all_input_owners_quiescent(&self) -> bool {
         self.authority_finalizer_owners_quiescent()
             && self.failure_count == 0
-            && self.live_spawn_snapshot_read_before
-            && self.live_spawn_snapshot_error.is_none()
             && self.input_owner_snapshot_read_before
             && self.input_owner_snapshot_errors.is_empty()
             && !self.lease_still_held_after_cleanup
@@ -871,48 +863,7 @@ fn start_http_runtime(
     sse_state: SseState,
     active_http_sockets: ActiveHttpSockets,
 ) -> Result<HttpRuntimeStartup, HttpRuntimeStartupFailure> {
-    let mut background_tasks = Vec::new();
-    let transcript_ingest =
-        match crate::server::agent_transcripts::spawn_periodic_transcript_ingest(
-            service.m3_state_handle(),
-            shutdown_cancel.clone(),
-        )
-        .context("spawn periodic transcript ingester")
-        {
-            Ok(task) => task,
-            Err(error) => {
-                return Err(HttpRuntimeStartupFailure::new(
-                    "transcript_ingest",
-                    error,
-                    background_tasks,
-                    None,
-                ));
-            }
-        };
-    if let Some(task) = transcript_ingest {
-        background_tasks.push(own_http_background_task("transcript_ingest", task));
-    }
-
-    let ambient_ingest = match crate::server::ambient_agents::spawn_periodic_ambient_ingest(
-        service.m3_state_handle(),
-        shutdown_cancel.clone(),
-    )
-    .context("spawn periodic ambient agent discovery")
-    {
-        Ok(task) => task,
-        Err(error) => {
-            return Err(HttpRuntimeStartupFailure::new(
-                "ambient_ingest",
-                error,
-                background_tasks,
-                None,
-            ));
-        }
-    };
-    if let Some(task) = ambient_ingest {
-        background_tasks.push(own_http_background_task("ambient_ingest", task));
-    }
-
+    let background_tasks = Vec::new();
     let operator_hotkey_guard = match crate::safety::install_operator_hotkey(service.clone())
         .context("install operator panic hotkey")
     {
@@ -2286,33 +2237,6 @@ fn router(
         .map_err(|error| anyhow::anyhow!("initialize session lifecycle state: {error:?}"))?;
     let (mcp_service, session_manager) = streamable_service(shutdown_cancel, service)
         .context("initialize HTTP MCP session state")?;
-    let agent_events_db =
-        session_store_db(&health_service).context("open storage for agent-event ingress")?;
-    // #898: install the live-event sink, rebuild agent states from the
-    // journal, and start the heartbeat/process-probe liveness sweep.
-    let liveness_config = crate::server::agent_state::load_liveness_config()
-        .map_err(|detail| anyhow::anyhow!("agent liveness configuration invalid: {detail}"))?;
-    crate::server::agent_state::rebuild_from_journal(&agent_events_db)
-        .context("rebuild agent state tracker from CF_AGENT_EVENTS")?;
-    // Install process-global projections only after every fallible router
-    // preflight has passed. Both sinks are non-owning/one-shot callbacks and no
-    // fallible return remains after this point.
-    crate::server::agent_events::install_session_registry_activity_sink(Arc::clone(
-        &session_registry,
-    ));
-    crate::server::agent_state::install_event_bus(sse_state.event_bus());
-    let agent_liveness_task = spawn_agent_liveness_sweep(
-        Arc::clone(&agent_events_db),
-        liveness_config,
-        shutdown_cancel.child_token(),
-    );
-    // #948: start the AFK escalation delivery worker (Tier 0 on-PC toast +
-    // operator-supplied Tier 1 webhook ladder). Installs the wake signal that
-    // `agent_state::emit_transitions` pulses on each live attention transition.
-    let escalation_worker = crate::server::escalation::spawn_worker(
-        Arc::clone(&agent_events_db),
-        shutdown_cancel.child_token(),
-    );
     let session_request = session::SessionCleanupState::request_state(
         Arc::clone(&session_registry),
         terminated_sessions,
@@ -2332,30 +2256,12 @@ fn router(
         drain_state: drain_state.clone(),
         active_http_sockets,
         sse_state,
-        agent_events_db,
     };
     let protected_routes = Router::new()
         .route("/health", get(health))
         .route("/shutdown", post(shutdown))
         .route("/events", get(events).post(publish_event))
         .route("/events/stats", get(event_stats))
-        .route(
-            "/agent-events",
-            post(agent_events_ingest).layer(DefaultBodyLimit::max(
-                crate::server::agent_event_ingress::MAX_AGENT_EVENT_INGRESS_BODY_BYTES,
-            )),
-        )
-        .route("/agent-events/stats", get(agent_events_ingress_stats))
-        .route(
-            "/codex-app-server/request",
-            post(codex_app_server_request).layer(DefaultBodyLimit::max(
-                crate::server::codex_app_server_bridge::MAX_CODEX_APP_SERVER_REQUEST_BODY_BYTES,
-            )),
-        )
-        .route(
-            "/agent-transcripts/stats",
-            get(agent_transcripts_ingest_stats),
-        )
         .route(
             "/chrome-debugger/native/register",
             post(crate::chrome_debugger_bridge::http_register),
@@ -2398,11 +2304,9 @@ fn router(
             auth::require_http_security,
         ))
         .layer(middleware::from_fn(record_mcp_transport_diagnostics));
-    // Loopback-only companion routes: the tray overlay's status poll and recorder
+    // Loopback-only companion routes: the tray overlay's status poll and the
     // approval toast activation link.
-    let local_routes = Router::new()
-        .route("/tray/state.json", get(tray_state))
-        .route("/approval/activate", get(approval_activate));
+    let local_routes = Router::new().route("/tray/state.json", get(tray_state));
     let app = Router::new()
         .merge(local_routes)
         .merge(protected_routes)
@@ -2413,11 +2317,10 @@ fn router(
         session_manager,
         session_lifecycle,
         drain_state,
-        background_tasks: vec![
-            own_http_background_task("agent_liveness", agent_liveness_task),
-            own_http_background_task("escalation_worker", escalation_worker),
-            own_http_background_task("stale_session_cleanup", stale_cleanup_task),
-        ],
+        background_tasks: vec![own_http_background_task(
+            "stale_session_cleanup",
+            stale_cleanup_task,
+        )],
     })
 }
 
@@ -2474,59 +2377,6 @@ fn spawn_stale_session_input_cleanup(
                         &session_lifecycle,
                         &session_manager,
                     ).await;
-                }
-            }
-        }
-    })
-}
-
-/// #898 liveness sweep: periodically cross-checks heartbeat silence with the
-/// process table so stuck and dead agents surface within one sweep interval.
-fn spawn_agent_liveness_sweep(
-    agent_events_db: Arc<Db>,
-    config: crate::server::agent_state::LivenessConfig,
-    shutdown_cancel: CancellationToken,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = time::interval(Duration::from_millis(config.sweep_interval_ms));
-        interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
-        tracing::info!(
-            code = "AGENT_LIVENESS_SWEEP_STARTED",
-            sweep_interval_ms = config.sweep_interval_ms,
-            stuck_after_ms = config.stuck_after_ms,
-            runaway_identical_calls = config.runaway_identical_calls,
-            "agent liveness sweep running"
-        );
-        loop {
-            tokio::select! {
-                _ = shutdown_cancel.cancelled() => {
-                    tracing::debug!(
-                        code = "AGENT_LIVENESS_SWEEP_STOPPED",
-                        "stopping agent liveness sweep"
-                    );
-                    break;
-                }
-                _ = interval.tick() => {
-                    let db = Arc::clone(&agent_events_db);
-                    // `block_in_place` keeps blocking Win32 probes off this
-                    // reactor worker without creating a nested JoinHandle that
-                    // an aborted outer sweep could detach. Tokio cannot cancel
-                    // the in-place closure; the exact outer owner remains
-                    // nonterminal until the probe returns and is retained by
-                    // the shutdown supervisor on deadline.
-                    let transition_count = tokio::task::block_in_place(move || {
-                        crate::server::agent_state::liveness_sweep_once(
-                            &db,
-                            crate::server::session_registry::unix_time_ms_now(),
-                        )
-                    });
-                    if transition_count > 0 {
-                        tracing::info!(
-                            code = "AGENT_LIVENESS_SWEEP_TRANSITIONS",
-                            transition_count,
-                            "liveness sweep emitted state transitions"
-                        );
-                    }
                 }
             }
         }
@@ -2665,12 +2515,6 @@ async fn cleanup_active_session_inputs_for_shutdown(
             Err(error) => (Some(error.readback.clone()), Some(error.to_string())),
         };
     let active_sessions = active_http_session_ids(session_manager).await;
-    let (live_spawn_sessions, live_spawn_snapshot_error) =
-        match session_lifecycle.live_spawned_session_ids_for_shutdown() {
-            Ok(session_ids) => (session_ids, None),
-            Err(error) => (BTreeSet::new(), Some(error)),
-        };
-    let live_spawn_snapshot_read_before = live_spawn_snapshot_error.is_none();
     let close_candidate_sessions = close_candidate_session_ids
         .iter()
         .cloned()
@@ -2690,7 +2534,6 @@ async fn cleanup_active_session_inputs_for_shutdown(
     let input_owner_snapshot_read_before = input_owner_snapshot_errors.is_empty();
     let shutdown_sessions = shutdown_cleanup_session_ids(
         &active_sessions,
-        &live_spawn_sessions,
         &close_candidate_sessions,
         &input_owner_sessions_before,
     );
@@ -2770,15 +2613,11 @@ async fn cleanup_active_session_inputs_for_shutdown(
     failure_count += input_owner_snapshot_errors.len();
     failure_count += input_owner_sessions_after.len();
     failure_count += usize::from(authority_finalizer_drain_error.is_some());
-    failure_count += usize::from(live_spawn_snapshot_error.is_some());
     DaemonShutdownInputCleanupReport {
         reason,
         authority_finalizer_drain_readback,
         authority_finalizer_drain_error,
         active_sessions_before: active_sessions.len(),
-        live_spawn_snapshot_read_before,
-        live_spawn_snapshot_error,
-        live_spawn_sessions_before: live_spawn_sessions.len(),
         close_candidate_sessions_before: close_candidate_sessions.len(),
         input_owner_snapshot_read_before,
         input_owner_session_ids_before: input_owner_sessions_before.into_iter().collect(),
@@ -2834,14 +2673,12 @@ where
 
 fn shutdown_cleanup_session_ids(
     active_sessions: &BTreeSet<String>,
-    live_spawn_sessions: &BTreeSet<String>,
     close_candidate_sessions: &BTreeSet<String>,
     input_owner_sessions: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     active_sessions
         .iter()
         .cloned()
-        .chain(live_spawn_sessions.iter().cloned())
         .chain(close_candidate_sessions.iter().cloned())
         .chain(input_owner_sessions.iter().cloned())
         .collect()
@@ -2942,17 +2779,13 @@ impl SessionStore for SynapseMcpSessionStore {
             stored_at_unix_ms = persisted.stored_at_unix_ms,
             "loaded MCP HTTP session state from CF_KV"
         );
-        let newly_visible = record_registry_initialized(
+        record_registry_initialized(
             &self.session_registry,
             session_id,
             &persisted.state,
             persisted.stored_at_unix_ms,
         )
         .map_err(session_store_error)?;
-        if newly_visible {
-            journal_session_live_event(&self.db, session_id, &persisted.state, "session_restored")
-                .map_err(session_store_error)?;
-        }
         Ok(Some(persisted.state))
     }
 
@@ -2974,17 +2807,8 @@ impl SessionStore for SynapseMcpSessionStore {
             ttl_ms = self.ttl.map(duration_millis_u64),
             "persisted MCP HTTP session state to CF_KV"
         );
-        let newly_visible = record_registry_initialized(
-            &self.session_registry,
-            session_id,
-            state,
-            stored_at_unix_ms,
-        )
-        .map_err(session_store_error)?;
-        if newly_visible {
-            journal_session_live_event(&self.db, session_id, state, "session_initialized")
-                .map_err(session_store_error)?;
-        }
+        record_registry_initialized(&self.session_registry, session_id, state, stored_at_unix_ms)
+            .map_err(session_store_error)?;
         Ok(())
     }
 
@@ -2999,12 +2823,7 @@ impl SessionStore for SynapseMcpSessionStore {
             session_id,
             "deleted MCP HTTP session state from CF_KV"
         );
-        let transitioned = record_registry_closed(&self.session_registry, session_id)
-            .map_err(session_store_error)?;
-        if transitioned {
-            journal_session_exited_event(&self.db, session_id, "http_session_store_deleted")
-                .map_err(session_store_error)?;
-        }
+        record_registry_closed(&self.session_registry, session_id).map_err(session_store_error)?;
         Ok(())
     }
 }
@@ -3014,7 +2833,7 @@ fn record_registry_initialized(
     session_id: &str,
     state: &SessionState,
     now_unix_ms: u64,
-) -> Result<bool, synapse_storage::StorageError> {
+) -> Result<(), synapse_storage::StorageError> {
     let mut registry =
         session_registry
             .lock()
@@ -3022,13 +2841,14 @@ fn record_registry_initialized(
                 cf_name: cf::CF_KV.to_owned(),
                 detail: "session registry lock poisoned during session store".to_owned(),
             })?;
-    Ok(registry.record_initialized(session_id, state, "http", now_unix_ms))
+    registry.record_initialized(session_id, state, "http", now_unix_ms);
+    Ok(())
 }
 
 fn record_registry_closed(
     session_registry: &crate::server::session_registry::SharedSessionRegistry,
     session_id: &str,
-) -> Result<bool, synapse_storage::StorageError> {
+) -> Result<(), synapse_storage::StorageError> {
     let mut registry =
         session_registry
             .lock()
@@ -3036,55 +2856,11 @@ fn record_registry_closed(
                 cf_name: cf::CF_KV.to_owned(),
                 detail: "session registry lock poisoned during session delete".to_owned(),
             })?;
-    Ok(registry.record_closed(
+    registry.record_closed(
         session_id,
         crate::server::session_registry::unix_time_ms_now(),
-    ))
-}
-
-/// Journals a `state_changed → live` agent event for a session that just
-/// became visible through the HTTP session store (#897).
-fn journal_session_live_event(
-    db: &Db,
-    session_id: &str,
-    state: &SessionState,
-    reason_code: &str,
-) -> Result<(), synapse_storage::StorageError> {
-    use crate::server::{agent_events, session_registry};
-    let client_name = state.initialize_params.client_info.name.clone();
-    let agent_kind = session_registry::infer_agent_kind(&client_name);
-    let mut record = synapse_core::AgentEventRecord::new(
-        agent_events::unix_time_ns_now(),
-        synapse_core::AgentEventKind::StateChanged,
     );
-    record.session_id = Some(session_id.to_owned());
-    record.reason_code = Some(reason_code.to_owned());
-    record.state_to = Some("live".to_owned());
-    record.attributes.operation_name = Some(synapse_core::GenAiOperationName::InvokeAgent);
-    record.attributes.conversation_id = Some(session_id.to_owned());
-    record.attributes.agent_name = Some(client_name);
-    record.attributes.provider_name = agent_events::provider_for_agent_kind(&agent_kind);
-    agent_events::record_agent_event(db, &record).map(|_readback| ())
-}
-
-/// Journals a terminal `exited` agent event (durable flush) for a session
-/// the HTTP session store just deleted (#897). The outcome of the agent's
-/// work is unknown at this layer, so the end state is `indeterminate`.
-fn journal_session_exited_event(
-    db: &Db,
-    session_id: &str,
-    reason_code: &str,
-) -> Result<(), synapse_storage::StorageError> {
-    use crate::server::agent_events;
-    let mut record = synapse_core::AgentEventRecord::new(
-        agent_events::unix_time_ns_now(),
-        synapse_core::AgentEventKind::Exited,
-    );
-    record.session_id = Some(session_id.to_owned());
-    record.reason_code = Some(reason_code.to_owned());
-    record.end_state = Some(synapse_core::AgentEndState::Indeterminate);
-    record.attributes.conversation_id = Some(session_id.to_owned());
-    agent_events::record_agent_event_durable(db, &record).map(|_readback| ())
+    Ok(())
 }
 
 fn mcp_session_store_key(session_id: &str) -> Vec<u8> {
@@ -3158,7 +2934,6 @@ struct TrayStateResponse {
     timings: TrayStateTimings,
     sessions: TrayPanel,
     lease: TrayPanel,
-    approvals: TrayPanel,
 }
 
 #[derive(Serialize)]
@@ -3207,13 +2982,6 @@ impl TrayPanel {
     }
 }
 
-#[derive(Serialize)]
-struct TrayApprovalSurface {
-    tool: &'static str,
-    available: bool,
-    rows: Vec<crate::m3::approvals::ApprovalQueueItem>,
-}
-
 async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Response {
     if let Err(response) = require_local_request(&state, &headers) {
         return with_local_security_headers(response);
@@ -3222,31 +2990,12 @@ async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Respo
     let mut timing_segments = Vec::new();
     let sessions = tray_timed_state_segment(&mut timing_segments, "sessions", || {
         match state.health_service.session_list_impl(false) {
-            Ok(sessions) => TrayPanel::ok(
-                "session_list primary agent feed + acknowledged escalation suppression",
-                tray_primary_session_list_data(
-                    &sessions,
-                    state.health_service.acked_open_attention_anchors_snapshot(),
-                ),
-            ),
+            Ok(sessions) => TrayPanel::ok("session_list", sessions),
             Err(error) => TrayPanel::error("session_list", format!("{error:?}")),
         }
     });
     let lease = tray_timed_state_segment(&mut timing_segments, "lease", || {
         TrayPanel::ok("control_lease_status", synapse_action::lease::status())
-    });
-    let approvals = tray_timed_state_segment(&mut timing_segments, "approvals", || {
-        match state.health_service.approval_queue_snapshot(None) {
-            Ok(rows) => TrayPanel::ok(
-                "approval_list",
-                TrayApprovalSurface {
-                    tool: "approval_list",
-                    available: true,
-                    rows,
-                },
-            ),
-            Err(error) => TrayPanel::error("approval_list", format!("{error:?}")),
-        }
     });
     let timings = TrayStateTimings {
         source_of_truth: "daemon Instant wall-clock around tray_state segments",
@@ -3262,7 +3011,6 @@ async fn tray_state(State(state): State<HttpState>, headers: HeaderMap) -> Respo
         timings,
         sessions,
         lease,
-        approvals,
     };
     with_local_security_headers(Json(response).into_response())
 }
@@ -3291,70 +3039,6 @@ fn tray_push_state_timing(
 
 fn tray_elapsed_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-async fn approval_activate(
-    State(state): State<HttpState>,
-    headers: HeaderMap,
-    Query(params): Query<crate::m3::approvals::ApprovalActivationParams>,
-) -> Response {
-    if let Err(response) = require_local_request(&state, &headers) {
-        return with_local_security_headers(response);
-    }
-    if params.bind != state.bind_addr.to_string() {
-        return with_local_security_headers(
-            (StatusCode::BAD_REQUEST, "APPROVAL_ACTIVATION_BIND_MISMATCH").into_response(),
-        );
-    }
-    match state
-        .health_service
-        .approval_decide_from_activation(&params, "approval_protocol")
-    {
-        Ok(response) => {
-            with_local_security_headers(Html(approval_activation_html(&response)).into_response())
-        }
-        Err(error) => with_local_security_headers(
-            (
-                StatusCode::BAD_REQUEST,
-                format!("APPROVAL_ACTIVATION_FAILED: {}", error.message),
-            )
-                .into_response(),
-        ),
-    }
-}
-
-fn approval_activation_html(
-    response: &crate::m3::approvals::ApprovalActivationDecisionResponse,
-) -> String {
-    let status = response.decision.after_status.as_str();
-    format!(
-        concat!(
-            "<!doctype html><html><head><meta charset=\"utf-8\">",
-            "<title>Synapse Approval</title>",
-            "</head><body><h1>Synapse Approval</h1>",
-            "<p>Approval <strong>{approval_id}</strong> is now <strong>{status}</strong>.</p>",
-            "<p>Activation <code>{activation_id}</code> consumed.</p>",
-            "</body></html>"
-        ),
-        approval_id = escape_html(&response.decision.approval_id),
-        status = escape_html(status),
-        activation_id = escape_html(&response.activation_id),
-    )
-}
-
-fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            other => escaped.push(other),
-        }
-    }
-    escaped
 }
 
 fn with_local_security_headers(mut response: Response) -> Response {
@@ -3392,133 +3076,7 @@ fn with_local_security_headers(mut response: Response) -> Response {
     response
 }
 
-fn tray_primary_session_list_data(
-    sessions: impl Serialize,
-    acked_attention_anchors: Result<BTreeSet<String>, rmcp::ErrorData>,
-) -> serde_json::Value {
-    let mut data = serde_json::to_value(sessions).unwrap_or_else(|error| {
-        serde_json::json!({
-            "serialization_error": error.to_string(),
-        })
-    });
-    let Some(object) = data.as_object_mut() else {
-        return data;
-    };
-    let Some(unbound_value) = object.remove("unbound_agent_states") else {
-        return data;
-    };
-    let Some(unbound_rows) = unbound_value.as_array() else {
-        object.insert("unbound_agent_states".to_owned(), unbound_value);
-        return data;
-    };
-    let existing_terminal_rows = object
-        .remove("terminal_unbound_agent_states")
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_default();
-
-    let mut primary_rows = Vec::new();
-    let mut acknowledged_rows = Vec::new();
-    let mut terminal_rows = existing_terminal_rows;
-    let (acked_anchors, acked_anchor_error) = match acked_attention_anchors {
-        Ok(anchors) => (anchors, None),
-        Err(error) => (BTreeSet::new(), Some(error.message.to_string())),
-    };
-    for row in unbound_rows.iter().cloned() {
-        if tray_agent_row_is_terminal(&row) {
-            terminal_rows.push(row);
-        } else if tray_agent_row_is_acknowledged_attention(&row, &acked_anchors) {
-            acknowledged_rows.push(tray_mark_acknowledged_attention(row));
-        } else {
-            primary_rows.push(row);
-        }
-    }
-    let primary_count = primary_rows.len();
-    let acknowledged_count = acknowledged_rows.len();
-    let terminal_count = terminal_rows.len();
-
-    object.insert(
-        "unbound_agent_states".to_owned(),
-        serde_json::Value::Array(primary_rows),
-    );
-    object.insert(
-        "acknowledged_unbound_agent_states".to_owned(),
-        serde_json::Value::Array(acknowledged_rows),
-    );
-    object.insert(
-        "terminal_unbound_agent_states".to_owned(),
-        serde_json::Value::Array(terminal_rows),
-    );
-    object.insert(
-        "tray_unbound_agent_filter".to_owned(),
-        serde_json::json!({
-            "source_of_truth": "session_list unbound_agent_states/terminal_unbound_agent_states + CF_KV escalation/v1/item acknowledged-open anchors split for tray attention feed",
-            "primary_unbound_agent_count": primary_count,
-            "acknowledged_unbound_agent_count": acknowledged_count,
-            "terminal_unbound_agent_count": terminal_count,
-            "terminal_states": ["dead", "done", "exited", "closed"],
-            "terminal_attention_classes": ["terminal_setup_failure", "terminal_runtime_failure"],
-            "acknowledged_attention_statuses": ["acked"],
-            "acknowledged_attention_anchor_count": acked_anchors.len(),
-            "acknowledged_attention_read_error": acked_anchor_error,
-            "reason": "terminal unbound history is diagnostic history, not actionable attention",
-        }),
-    );
-    data
-}
-
-fn tray_agent_row_is_terminal(row: &serde_json::Value) -> bool {
-    if let Some(attention_class) = row
-        .get("attention_class")
-        .and_then(serde_json::Value::as_str)
-    {
-        return matches!(
-            attention_class,
-            "terminal_setup_failure" | "terminal_runtime_failure"
-        );
-    }
-    row.get("state")
-        .and_then(serde_json::Value::as_str)
-        .map(|state| matches!(state, "dead" | "done" | "exited" | "closed"))
-        .unwrap_or(false)
-}
-
-fn tray_agent_row_is_acknowledged_attention(
-    row: &serde_json::Value,
-    acked_anchors: &BTreeSet<String>,
-) -> bool {
-    let Some(state) = row.get("state").and_then(serde_json::Value::as_str) else {
-        return false;
-    };
-    if !matches!(
-        state,
-        "stuck" | "needs_input" | "awaiting_approval" | "ready_for_review"
-    ) {
-        return false;
-    }
-    tray_agent_row_anchor(row).is_some_and(|anchor| acked_anchors.contains(anchor))
-}
-
-fn tray_agent_row_anchor(row: &serde_json::Value) -> Option<&str> {
-    row.get("anchor")
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| row.get("spawn_id").and_then(serde_json::Value::as_str))
-        .or_else(|| row.get("session_id").and_then(serde_json::Value::as_str))
-}
-
-fn tray_mark_acknowledged_attention(mut row: serde_json::Value) -> serde_json::Value {
-    if let Some(object) = row.as_object_mut() {
-        object.insert(
-            "tray_attention_suppressed".to_owned(),
-            serde_json::json!({
-                "reason": "acknowledged_escalation",
-                "source_of_truth": "CF_KV escalation/v1/item status=acked",
-            }),
-        );
-    }
-    row
-}
-
-/// The tray/approval routes' ONLY access control, by deliberate policy.
+/// The tray routes' ONLY access control, by deliberate policy.
 ///
 /// POLICY (binding — see STATE/DECISION_LOG.md, issues #892/#913): these
 /// local routes must NEVER be locked behind an access token, login, cookie session,
@@ -3527,7 +3085,7 @@ fn tray_mark_acknowledged_attention(mut row: serde_json::Value) -> serde_json::V
 /// has been removed twice. This guard is transport hardening, NOT authentication:
 /// it requires a loopback bind and a loopback `Host` header (blocking DNS-rebind /
 /// cross-origin reach) and nothing else. Do not add `Authorization`/cookie/token
-/// checks to any `/tray/*` or `/approval/*` route.
+/// checks to any `/tray/*` route.
 fn require_local_request(state: &HttpState, headers: &HeaderMap) -> Result<(), Response> {
     if !state.bind_addr.ip().is_loopback() {
         return Err((StatusCode::FORBIDDEN, "LOCAL_LOOPBACK_BIND_REQUIRED").into_response());
@@ -3730,93 +3288,6 @@ async fn event_stats(
     Query(query): Query<sse::StatsQuery>,
 ) -> Response {
     state.sse_state.stats(&query)
-}
-
-/// Push-telemetry ingress (#899): spawned agents POST their native hook /
-/// notify payloads here; the daemon normalizes them into `CF_AGENT_EVENTS`
-/// rows. Authentication is enforced by the surrounding bearer middleware.
-async fn agent_events_ingest(
-    State(state): State<HttpState>,
-    Query(query_pairs): Query<Vec<(String, String)>>,
-    request: Request<Body>,
-) -> Response {
-    use crate::server::agent_event_ingress as ingress;
-
-    let identity = match ingress::validate_ingress_identity(&query_pairs) {
-        Ok(identity) => identity,
-        Err(refusal) => return agent_events_refusal_response(&refusal),
-    };
-    let body = match axum::body::to_bytes(
-        request.into_body(),
-        ingress::MAX_AGENT_EVENT_INGRESS_BODY_BYTES,
-    )
-    .await
-    {
-        Ok(body) => body,
-        Err(error) => {
-            return agent_events_refusal_response(&ingress::refuse_oversized_or_unreadable_body(
-                &identity.spawn_id,
-                &error.to_string(),
-            ));
-        }
-    };
-    match ingress::ingest_agent_event(&state.agent_events_db, &identity, &body) {
-        Ok((readback, record)) => (
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({
-                "accepted": true,
-                "kind": record.kind,
-                "ts_ns": readback.ts_ns,
-                "seq": readback.seq,
-            })),
-        )
-            .into_response(),
-        Err(refusal) => agent_events_refusal_response(&refusal),
-    }
-}
-
-fn agent_events_refusal_response(
-    refusal: &crate::server::agent_event_ingress::AgentEventIngressRefusal,
-) -> Response {
-    let status =
-        StatusCode::from_u16(refusal.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(refusal.response_body())).into_response()
-}
-
-/// Codex app-server bridge: the PowerShell runner POSTs server-to-client
-/// app-server requests here, this route blocks on the durable Synapse approval
-/// row, then returns the app-server response payload the runner should send.
-async fn codex_app_server_request(
-    State(state): State<HttpState>,
-    Json(request): Json<crate::server::codex_app_server_bridge::CodexAppServerRequestEnvelope>,
-) -> Response {
-    match crate::server::codex_app_server_bridge::handle_codex_app_server_request(
-        &state.agent_events_db,
-        request,
-    )
-    .await
-    {
-        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
-        Err(error) => {
-            let status = StatusCode::from_u16(error.http_status)
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            (status, Json(error.response_body())).into_response()
-        }
-    }
-}
-
-/// Process-lifetime acceptance/rejection counters for the ingress, proving
-/// "no silent drops" (#899 acceptance).
-async fn agent_events_ingress_stats() -> Response {
-    Json(crate::server::agent_event_ingress::ingress_stats()).into_response()
-}
-
-async fn agent_transcripts_ingest_stats() -> Response {
-    Json(serde_json::json!({
-        "spawn_dir": crate::server::agent_transcripts::ingest_stats(),
-        "ambient": crate::server::ambient_agents::ingest_stats(),
-    }))
-    .into_response()
 }
 
 fn spawn_server(

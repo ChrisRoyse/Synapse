@@ -5,17 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::server::tool_profiles::CodexClientSurfaceSnapshot;
 
-use crate::m3::{
-    local_models::{
-        LocalModelListParams, LocalModelListResponse, LocalModelProbeParams,
-        LocalModelProbeResponse, LocalModelRegisterParams, LocalModelRegisterResponse,
-        LocalModelRemoveParams, LocalModelRemoveResponse, LocalModelUpdateParams,
-        LocalModelUpdateResponse,
-    },
-    storage::{
-        StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams, StorageInspectResponse,
-        StorageSummaryResponse,
-    },
+use crate::m3::storage::{
+    StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams, StorageInspectResponse,
+    StorageSummaryResponse,
 };
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,90 +51,6 @@ pub struct StorageResponse {
     pub summary: Option<StorageSummaryResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gc_once: Option<StorageGcOnceResponse>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelOperation {
-    List,
-    Status,
-    Probe,
-    Register,
-    Update,
-    Remove,
-}
-
-impl ModelOperation {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::List => "list",
-            Self::Status => "status",
-            Self::Probe => "probe",
-            Self::Register => "register",
-            Self::Update => "update",
-            Self::Remove => "remove",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModelStatusParams {
-    #[serde(default)]
-    pub include_disabled: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModelParams {
-    pub operation: ModelOperation,
-    #[serde(default)]
-    pub list: Option<LocalModelListParams>,
-    #[serde(default)]
-    pub status: Option<ModelStatusParams>,
-    #[serde(default)]
-    pub probe: Option<LocalModelProbeParams>,
-    #[serde(default)]
-    pub register: Option<LocalModelRegisterParams>,
-    #[serde(default)]
-    pub update: Option<LocalModelUpdateParams>,
-    #[serde(default)]
-    pub remove: Option<LocalModelRemoveParams>,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModelStatusResponse {
-    pub source_of_truth: &'static str,
-    pub scanned_rows: usize,
-    pub visible_rows: usize,
-    pub corrupt_rows: usize,
-    pub enabled_rows: usize,
-    pub disabled_rows: usize,
-    pub probed_rows: usize,
-    pub healthy_rows: usize,
-    pub unhealthy_rows: usize,
-    pub rows_with_api_key_secret: usize,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ModelResponse {
-    pub operation: ModelOperation,
-    pub source_of_truth: String,
-    pub readback_source_of_truth: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list: Option<LocalModelListResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<ModelStatusResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub probe: Option<LocalModelProbeResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub register: Option<LocalModelRegisterResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update: Option<LocalModelUpdateResponse>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remove: Option<LocalModelRemoveResponse>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -252,15 +160,6 @@ pub struct TelemetryParams {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AgentEventIngressStats {
-    pub accepted_total: u64,
-    pub rejected_unknown_spawn_total: u64,
-    pub rejected_malformed_total: u64,
-    pub rejected_storage_total: u64,
-}
-
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct MetricsRecorderTelemetry {
     pub source_of_truth: &'static str,
     pub installed: bool,
@@ -334,7 +233,6 @@ pub struct TelemetryStatusResponse {
     pub tool_surface: ToolSurfaceTelemetry,
     pub tool_usage: crate::daemon_lifecycle::ToolUsageTelemetry,
     pub storage_summary: StorageSummaryResponse,
-    pub agent_event_ingress: AgentEventIngressStats,
     pub cf_row_counts: BTreeMap<String, u64>,
 }
 
