@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-29-background-reading-v1";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-covered-input-v1";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -113,8 +113,6 @@ const WEBSOCKET_CLOSE_CODE_RECONNECT_CLEANUP = 3001;
 const WEBSOCKET_CLOSE_AFTER_RESPONSE_DELAY_MS = 0;
 const MAINTENANCE_RECONNECT_PAUSE_MIN_MS = 1000;
 const MAINTENANCE_RECONNECT_PAUSE_MAX_MS = 900000;
-const AGENT_NAVIGATION_CLAIM_TTL_MS = 30000;
-const MAX_RECENT_NAVIGATION_KEYS = 128;
 const MAX_PAGE_TEXT_CHARS = 4096;
 const MAX_PAGE_EVENT_BUFFER = 1000;
 const MAX_NETWORK_EVENT_BUFFER = 2000;
@@ -223,8 +221,6 @@ let maintenanceReconnectPauseReason = "";
 let maintenanceReconnectPauseDaemonPid = 0;
 let maintenanceReconnectPauseLoaded = false;
 let maintenanceReconnectPauseLoadInFlight = null;
-const agentNavigationClaims = new Map();
-const recentNavigationKeys = [];
 const pageEventBuffers = new Map();
 const networkEventBuffers = new Map();
 const downloadEventBuffer = [];
@@ -2857,9 +2853,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     return;
   }
   updatePageEventTabState(tabId, tab, changeInfo);
-  postTabNavigationEvent("tabs.onUpdated", tab).catch((error) => {
-    console.warn(`Synapse tab navigation event dropped: ${errorMessage(error)}`);
-  });
 });
 chrome.tabs.onCreated.addListener((tab) => {
   recordTabCreatedForPageEvents(tab);
@@ -2909,13 +2902,6 @@ if (chrome.debugger?.onEvent?.addListener) {
     }
   });
 }
-chrome.tabs.onActivated.addListener((activeInfo) => {
-  chrome.tabs.get(activeInfo.tabId)
-    .then((tab) => postTabNavigationEvent("tabs.onActivated", tab))
-    .catch((error) => {
-      console.warn(`Synapse active tab navigation readback failed: ${errorMessage(error)}`);
-    });
-});
 if (chrome.webNavigation?.onBeforeNavigate?.addListener) {
   chrome.webNavigation.onBeforeNavigate.addListener((details) => {
     recordWebNavigationPageEvent("framestartednavigating", details);
@@ -12558,13 +12544,43 @@ function normalizeCdpInputCoordinate(params, action) {
   };
 }
 
+// Chrome answers mouse, touch and drag input only once the page draws a frame, so in
+// an inactive tab or a covered or minimized window the command would hang until it
+// timed out. Focus emulation makes just this page render; nothing is activated or
+// moved. It ends with the debugger session, so only a session that stays attached
+// needs the returned cleanup.
+async function renderHiddenTabForInput(debuggee, tabId) {
+  if (BACKGROUND_RENDER_TABS.has(tabId) || (await pageVisibilityState(tabId)) !== "hidden") {
+    return null;
+  }
+  await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true });
+  const stop = async () => {
+    try {
+      await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: false }, 1000);
+    } catch (error) {
+      console.warn(`Synapse input rendering cleanup failed for tab ${tabId}: ${errorMessage(error)}`);
+    }
+  };
+  const deadline = Date.now() + 1000;
+  while ((await pageVisibilityState(tabId)) !== "visible") {
+    if (Date.now() >= deadline) {
+      await stop();
+      throw new Error("the hidden page did not start rendering within 1000ms, so no input was sent");
+    }
+    await sleep(20);
+  }
+  return stop;
+}
+
 async function dispatchCdpInput(tabId, action, point, options = {}) {
   const debuggee = { tabId };
   const protocolVersion = "1.3";
   let attached = false;
+  let stopRendering = null;
   let touchEmulationEnabled = false;
   try {
     attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
     if (action === "hover") {
       await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
@@ -12641,6 +12657,9 @@ async function dispatchCdpInput(tabId, action, point, options = {}) {
       `chrome.debugger ${action} dispatch failed for tab ${tabId}: ${errorMessage(error)}`
     );
   } finally {
+    if (stopRendering && !attached) {
+      await stopRendering();
+    }
     if (attached) {
       if (touchEmulationEnabled) {
         try {
@@ -12664,10 +12683,12 @@ async function dispatchCdpInputMouseDrag(tabId, sourcePoint, targetPoint, steps,
   const debuggee = { tabId };
   const protocolVersion = "1.3";
   let attached = false;
+  let stopRendering = null;
   const dispatched = [];
   const delayMs = steps > 0 && durationMs > 0 ? Math.max(0, Math.floor(durationMs / steps)) : 0;
   try {
     attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
     await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
       type: "mouseMoved",
       x: sourcePoint.x,
@@ -12724,6 +12745,9 @@ async function dispatchCdpInputMouseDrag(tabId, sourcePoint, targetPoint, steps,
       `chrome.debugger drag dispatch failed for tab ${tabId}: ${errorMessage(error)}`
     );
   } finally {
+    if (stopRendering && !attached) {
+      await stopRendering();
+    }
     if (attached) {
       try {
         await chrome.debugger.detach(debuggee);
@@ -12752,8 +12776,10 @@ async function dispatchRealHtml5Drop(tabId, targetPoint, params) {
   const debuggee = { tabId };
   const protocolVersion = "1.3";
   let attached = false;
+  let stopRendering = null;
   try {
     attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
     const dispatched = [];
     for (const type of ["dragEnter", "dragOver", "drop"]) {
       await sendDebuggerCommand(debuggee, "Input.dispatchDragEvent", {
@@ -12777,6 +12803,9 @@ async function dispatchRealHtml5Drop(tabId, targetPoint, params) {
       `chrome.debugger html5_real_drag dispatch failed for tab ${tabId}: ${errorMessage(error)}`
     );
   } finally {
+    if (stopRendering && !attached) {
+      await stopRendering();
+    }
     if (attached) {
       try {
         await chrome.debugger.detach(debuggee);
@@ -23788,39 +23817,6 @@ function normalizeOptionalSessionId(value) {
   return sessionId || null;
 }
 
-function markAgentNavigation(tabId, claim) {
-  if (!Number.isInteger(tabId) || !claim?.sessionId) {
-    return;
-  }
-  agentNavigationClaims.set(tabId, {
-    action: String(claim.action || ""),
-    requestedUrl: claim.requestedUrl === null ? null : String(claim.requestedUrl || ""),
-    sessionId: claim.sessionId,
-    at: Date.now()
-  });
-}
-
-function matchingAgentNavigationClaim(tabId, url, status) {
-  const claim = agentNavigationClaims.get(tabId);
-  if (!claim) {
-    return null;
-  }
-  const ageMs = Date.now() - claim.at;
-  if (ageMs > AGENT_NAVIGATION_CLAIM_TTL_MS) {
-    agentNavigationClaims.delete(tabId);
-    return null;
-  }
-  const requestedUrl = claim.requestedUrl || "";
-  const matchesUrl = !requestedUrl || !url || url === requestedUrl || url.startsWith(requestedUrl) || requestedUrl.startsWith(url);
-  if (!matchesUrl) {
-    return null;
-  }
-  if (status === "complete") {
-    agentNavigationClaims.delete(tabId);
-  }
-  return claim;
-}
-
 async function performHtml5DragDropInPage(request) {
   const ERROR_SELECTOR_INVALID = "CHROME_DOM_SELECTOR_INVALID";
   const ERROR_ELEMENT_NOT_FOUND = "CHROME_DOM_ELEMENT_NOT_FOUND";
@@ -24775,45 +24771,6 @@ function webNavigationTransition(details) {
     return "";
   }
   return [transitionType, ...qualifiers].filter(Boolean).join("+");
-}
-
-async function postTabNavigationEvent(source, tab) {
-  if (!tab || typeof tab.id !== "number") {
-    return;
-  }
-  const url = String(tab.pendingUrl || tab.url || "");
-  if (!url) {
-    return;
-  }
-  const title = String(tab.title || "");
-  const status = String(tab.status || "");
-  const agentClaim = matchingAgentNavigationClaim(tab.id, url, status);
-  if (agentClaim) {
-    return;
-  }
-  const key = `${tab.id}\n${url}\n${title}\n${status}`;
-  if (recentNavigationKeys.includes(key)) {
-    return;
-  }
-  recentNavigationKeys.push(key);
-  while (recentNavigationKeys.length > MAX_RECENT_NAVIGATION_KEYS) {
-    recentNavigationKeys.shift();
-  }
-  await postDaemonMessage({
-    type: "event",
-    event: "tabNavigation",
-    source,
-    target_id: targetIdForTabId(tab.id),
-    tab_id: tab.id,
-    chrome_window_id: Number.isInteger(tab.windowId) ? tab.windowId : null,
-    url,
-    title,
-    status,
-    active: Boolean(tab.active),
-    highlighted: Boolean(tab.highlighted),
-    pinned: Boolean(tab.pinned),
-    observed_at_unix_ms: Date.now()
-  });
 }
 
 function requiredUrl(url) {

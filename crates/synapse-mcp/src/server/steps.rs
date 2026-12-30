@@ -342,7 +342,10 @@ fn reported_failure(value: &Value) -> Option<String> {
                 fields.get(key).and_then(Value::as_bool) == Some(expected)
             };
             if is("ok", false) {
-                Some("ok=false".to_owned())
+                let detail = ["/error/message", "/result/error/message"]
+                    .iter()
+                    .find_map(|path| nested_text(fields, path));
+                Some(detail.unwrap_or("ok=false").to_owned())
             } else if is("condition_met", false) {
                 Some("the wait condition was not met".to_owned())
             } else if is("timed_out", true) {
@@ -355,6 +358,12 @@ fn reported_failure(value: &Value) -> Option<String> {
                     .map(|code| format!("exit code {code}"))
             }
         })
+}
+
+fn nested_text<'a>(fields: &'a JsonObject, path: &str) -> Option<&'a str> {
+    let mut keys = path.split('/').skip(1);
+    let first = fields.get(keys.next()?)?;
+    keys.try_fold(first, |value, key| value.get(key))?.as_str()
 }
 
 fn elapsed_ms(started: Instant) -> u64 {

@@ -18,6 +18,15 @@ file inputs is ambiguous even when only one is visible. A disabled fieldset
 disables its controls according to the browser's `:disabled` rules.
 Use chooser interception for a page that creates its input on demand.
 
+## Input in hidden pages (bridge 0.1.5)
+
+Chrome answers trusted mouse, touch and drag input only once the page draws a
+frame. A page in an inactive tab, or in a window that is covered or minimized,
+draws none, so clicks used to fail there after 5 s. The bridge now makes that one
+page render while it sends the input. Nothing is activated, moved or focused.
+
+The extension no longer reports tab navigation to the daemon.
+
 ## Reading background tabs (bridge 0.1.4)
 
 Chrome does not run IntersectionObserver callbacks in an inactive tab and

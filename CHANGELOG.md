@@ -12,6 +12,9 @@
 
 ## Unreleased
 
+- Chrome Bridge 0.1.5: clicks, hover, taps and drags work in tabs that are not
+  being drawn (inactive tab, covered or minimized window). They used to time out
+  after 5 s. The extension also stopped reporting tab navigation.
 - New tool `steps`: up to 50 tool calls in one request, run in order, stopping at the
   first failure. Any public tool can be a step; every step is checked before the
   first one runs, and permissions, ownership and audit are the same as for a
