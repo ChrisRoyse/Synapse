@@ -193,6 +193,7 @@ mod operational_facades;
 pub(crate) mod operator_panic_boundary;
 mod param_hints;
 mod privacy_facade;
+mod reply;
 mod schema_sanitize;
 pub(crate) mod session_continuity;
 pub(crate) mod session_lifecycle;
@@ -604,7 +605,6 @@ impl SynapseService {
             m3_config,
             shutdown_cancel.clone(),
             shutdown_reason,
-            Some(connection_closed_cancel.clone()),
             sse_state,
         )?;
         Ok(Self {
@@ -645,7 +645,6 @@ impl SynapseService {
             m3_config,
             shutdown_cancel.clone(),
             shutdown_reason,
-            Some(connection_closed_cancel.clone()),
             sse_state,
         )?;
         Ok(Self {

@@ -14,7 +14,7 @@ use synapse_perception::ObservationInput;
 use crate::{
     m1::mcp_error,
     m3::{
-        M3ToolStub, SharedM3State,
+        SharedM3State,
         permissions::{Permission, RequiredPermissions, required},
     },
 };
@@ -97,16 +97,6 @@ pub struct AudioTranscribeResponse {
     pub confidence_source: String,
     pub latency_ms: u64,
     pub model_id: String,
-}
-
-#[must_use]
-pub const fn audio_tail() -> M3ToolStub {
-    M3ToolStub::new("audio_tail")
-}
-
-#[must_use]
-pub const fn audio_transcribe() -> M3ToolStub {
-    M3ToolStub::new("audio_transcribe")
 }
 
 #[must_use]

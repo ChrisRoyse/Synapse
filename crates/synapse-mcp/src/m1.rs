@@ -3493,6 +3493,9 @@ pub struct BrowserLocateResponse {
     pub truncated: bool,
     /// Resolved element ids - feed directly into `browser_inspect`, `act_*`, etc.
     pub element_ids: Vec<String>,
+    /// What each element in `element_ids` is: role, name, value and state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<BrowserLocatedFrame>,
     pub url: String,

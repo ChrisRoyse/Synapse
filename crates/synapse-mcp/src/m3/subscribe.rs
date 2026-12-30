@@ -6,7 +6,7 @@ use synapse_core::{EventFilter, error_codes};
 use crate::{http::sse::SseState, m1::mcp_error};
 
 use super::{
-    M3ToolStub, a11y_events,
+    a11y_events,
     permissions::{Permission, RequiredPermissions, required},
 };
 
@@ -74,16 +74,6 @@ pub enum SubscribeCancelReason {
 pub struct SubscribeCancelResponse {
     pub cancelled: bool,
     pub reason: SubscribeCancelReason,
-}
-
-#[must_use]
-pub const fn subscribe() -> M3ToolStub {
-    M3ToolStub::new("subscribe")
-}
-
-#[must_use]
-pub const fn subscribe_cancel() -> M3ToolStub {
-    M3ToolStub::new("subscribe_cancel")
 }
 
 #[must_use]

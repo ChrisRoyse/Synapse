@@ -176,9 +176,9 @@ fn sanitize_tool(mut tool: Tool) -> Tool {
         }
     }
     tool.input_schema = sanitize_schema_object(&tool.input_schema);
-    if let Some(output) = &tool.output_schema {
-        tool.output_schema = Some(sanitize_schema_object(output));
-    }
+    // Replies are plain text (see `reply`), so there is no output shape to describe. The
+    // schemas were 72% of the tool list every agent has to load (#2285).
+    tool.output_schema = None;
     tool
 }
 

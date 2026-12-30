@@ -16,7 +16,69 @@ use tokio_util::sync::CancellationToken;
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for SynapseService {
+    /// Agents read compact text; Synapse's own scripts, which name themselves `synapse-*`,
+    /// get the full JSON.
     async fn call_tool(
+        &self,
+        mut request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResult, ErrorData> {
+        let session_id = super::context::mcp_session_id_from_request_context(&context)?;
+        let session_id = session_id.as_deref();
+        let is_script = session_id
+            .map(|session_id| self.session_registry_client_name(session_id))
+            .transpose()?
+            .flatten()
+            .is_some_and(|name| name.starts_with("synapse-"));
+        if is_script {
+            return self.call_tool_json(request, context).await;
+        }
+        let tool_name = request.name.to_string();
+        let expanded = request.arguments.as_mut().map_or(Ok(()), |arguments| {
+            super::reply::expand_refs(session_id, arguments)
+        });
+        let outcome = match expanded {
+            Ok(()) => self.call_tool_json(request, context).await,
+            Err(error) => Err(error),
+        };
+        Ok(super::reply::compact(&tool_name, session_id, outcome))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
+        let mcp_session_id = super::context::mcp_session_id_from_request_context(&context)?;
+        // Normalize schemas before they reach the client, then apply the
+        // session's durable tool profile. The policy gate in `call_tool` uses
+        // the same profile row so hand-written calls cannot bypass discovery.
+        let tools = self.tools_for_session_profile(mcp_session_id.as_deref())?;
+        Ok(rmcp::model::ListToolsResult {
+            tools,
+            meta: None,
+            next_cursor: None,
+        })
+    }
+
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_server_info(Implementation::new(
+            "synapse-mcp",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(self.instructions())
+    }
+}
+
+impl SynapseService {
+    /// Runs one tool call and returns its full JSON result.
+    async fn call_tool_json(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
@@ -223,35 +285,14 @@ impl ServerHandler for SynapseService {
         result.map_err(|error| routed_result_channel_mcp_error(&tool_name, error))?
     }
 
-    async fn list_tools(
-        &self,
-        _request: Option<rmcp::model::PaginatedRequestParams>,
-        context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
-        let mcp_session_id = super::context::mcp_session_id_from_request_context(&context)?;
-        // Normalize schemas before they reach the client, then apply the
-        // session's durable tool profile. The policy gate in `call_tool` uses
-        // the same profile row so hand-written calls cannot bypass discovery.
-        let tools = self.tools_for_session_profile(mcp_session_id.as_deref())?;
-        Ok(rmcp::model::ListToolsResult {
-            tools,
-            meta: None,
-            next_cursor: None,
-        })
-    }
-
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_tool_list_changed()
-                .build(),
-        )
-        .with_server_info(Implementation::new(
-            "synapse-mcp",
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_instructions(self.instructions())
+    fn session_registry_client_name(&self, session_id: &str) -> Result<Option<String>, ErrorData> {
+        let registry = self.session_registry_ref().lock().map_err(|_error| {
+            mcp_error(
+                error_codes::TOOL_INTERNAL_ERROR,
+                "session registry lock poisoned while choosing the reply format",
+            )
+        })?;
+        Ok(registry.client_name(session_id))
     }
 }
 

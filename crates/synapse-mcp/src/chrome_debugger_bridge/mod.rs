@@ -38,8 +38,7 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str =
-    "synapse-chrome-bridge-2026-12-30-background-screenshot-v8";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-element-matches-v10";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
     "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
@@ -203,8 +202,9 @@ const NATIVE_DAEMON_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 pub const MAX_NATIVE_MESSAGE_FROM_CHROME: usize = 64 * 1024 * 1024;
 const MAX_NATIVE_MESSAGE_TO_CHROME: usize = 1024 * 1024;
 const UNKNOWN_NATIVE_HOST_ID_FRAGMENT: &str = "unknown chrome debugger native host_id";
-const INSTALL_GUIDANCE: &str = "install the bundled Synapse Chrome extension with scripts\\install-synapse-chrome-debugger.ps1; the installer deploys the bridge to %LOCALAPPDATA%\\synapse\\chrome-extension\\<build-id> and auto-loads that stable unpacked directory into the already-open active Chrome profile while refusing to launch a second Chrome profile; the normal end-user bridge uses chrome.tabs/chrome.scripting/chrome.downloads/chrome.webNavigation/chrome.webRequest over direct localhost WebSocket plus chrome.alarms MV3 reconnect wake, exposes debugger-free pageScreenshot capture through chrome.tabs.captureVisibleTab stitching, exposes chrome.downloads list/wait/event capture for browser_downloads save/move, exposes browser_file_upload with target-scoped DOM.setFileInputFiles/Page.fileChooserOpened for session-owned Chrome bridge tabs, and has explicit browser_debugger-profile chrome.debugger lanes for target-scoped hover/tap/active-tab drag, Page.printToPDF PDF rendering, Runtime.evaluate page evaluation, Page.addScriptToEvaluateOnNewDocument init scripts, Runtime.addBinding/Runtime.bindingCalled binding capture, Page.handleJavaScriptDialog dialog handling, viewport emulation, device emulation, geolocation emulation, locale/timezone emulation, media emulation, and network conditions plus inactive-tab synthetic mouse drag and HTML5 DataTransfer drag dispatch; browser_debugger facade operations require profile operation=set profile=browser_debugger with confirm_break_glass=true and a reason; it never uses nativeMessaging or helper Chrome windows; expected_extension_id=leoocgnkjnplbfdbklajepahofecgfbk";
-const NO_ACTIVE_HOST_REPAIR_GUIDANCE: &str = "no_active_host_repair=use the already-open authenticated Chrome profile only; do not launch a second Chrome process/profile; wait for the installed bridge worker alarmReconnect registration and re-read health; if an active stale host appears call browser_debugger.reload_bridge through the public facade after setting profile=browser_debugger; if no host registers, run scripts\\install-synapse-chrome-debugger.ps1 from the interactive Windows desktop so it auto-loads the bundled unpacked extension into the existing active Chrome profile; if health reports installed=false, browser_debugger.reload_bridge cannot repair because Chrome has no loaded extension host to receive reloadSelf";
+const INSTALL_GUIDANCE: &str = "if Chrome is open and this lasts more than a minute, the user can click Reload on the Synapse Chrome Bridge card in chrome://extensions, or run scripts\\install-synapse-chrome-debugger.ps1";
+const NO_ACTIVE_HOST_REPAIR_GUIDANCE: &str =
+    "the extension reconnects by itself, usually within 30 seconds; do not start a second Chrome";
 const SETUP_REPAIR_MCP_GUIDANCE: &str = "mcp_setup_repair=call public MCP tool setup with operation=repair from profile=maintenance and repair.reason=chrome_bridge_build_skew";
 const TOKEN_ENV: &str = "SYNAPSE_BEARER_TOKEN";
 const APPDATA_ENV: &str = "APPDATA";
@@ -263,12 +263,18 @@ impl ChromeDebuggerBridgeError {
     }
 
     fn unavailable() -> Self {
-        let profile_install_state = synapse_chrome_profile_install_state();
+        let installed = synapse_chrome_profile_install_state()
+            .active_profile_extension_path
+            .is_some();
         Self {
             code: error_codes::A11Y_CDP_EXTENSION_UNAVAILABLE,
             detail: format!(
-                "Chrome debugger extension bridge is not connected; reason=no_active_chrome_bridge_host; repair_guidance={NO_ACTIVE_HOST_REPAIR_GUIDANCE}; {}; {INSTALL_GUIDANCE}",
-                profile_install_state.detail
+                "Synapse is not connected to Chrome; the extension is {} in the active Chrome profile. {NO_ACTIVE_HOST_REPAIR_GUIDANCE}; {INSTALL_GUIDANCE}",
+                if installed {
+                    "installed"
+                } else {
+                    "not installed"
+                }
             ),
         }
     }
@@ -2174,6 +2180,9 @@ pub struct ChromeDebuggerAriaSnapshotNode {
     pub role: String,
     #[serde(default)]
     pub name: String,
+    /// Placeholder, name attribute or id of an element that has no accessible name.
+    #[serde(default)]
+    pub hint: Option<String>,
     #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
@@ -2321,6 +2330,9 @@ pub struct ChromeDebuggerLocateElementsResult {
     pub truncated: bool,
     #[serde(default)]
     pub element_ids: Vec<String>,
+    /// What each element in `element_ids` is.
+    #[serde(default)]
+    pub elements: Vec<Value>,
     #[serde(default)]
     pub frame: Option<ChromeDebuggerLocatedFrame>,
     #[serde(default)]

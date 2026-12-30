@@ -1,9 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, profile_scope_error, required},
-};
+use super::permissions::{Permission, RequiredPermissions, profile_scope_error, required};
 use rmcp::{ErrorData, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
 use synapse_core::{
@@ -87,16 +84,6 @@ pub struct ProfileActivateResponse {
     pub active_profile_id: ProfileId,
     pub previous_active_profile_id: Option<ProfileId>,
     pub changed: bool,
-}
-
-#[must_use]
-pub const fn profile_list() -> M3ToolStub {
-    M3ToolStub::new("profile_list")
-}
-
-#[must_use]
-pub const fn profile_activate() -> M3ToolStub {
-    M3ToolStub::new("profile_activate")
 }
 
 #[must_use]

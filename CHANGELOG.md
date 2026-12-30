@@ -12,6 +12,17 @@
 
 ## Unreleased
 
+- Replies are compact plain text instead of JSON (#2285): everything an agent can act
+  on, each fact once, no empty or provenance fields, and no length cap. An action
+  reports what it changed on the page instead of the whole page before and after; an
+  ambiguous selector names the elements it matched; `browser_dom` `locate` says what
+  each match is. Failures arrive as tool results, so agents see the reason and the
+  remedy. Clients whose name starts with `synapse-` still get the full JSON.
+- Elements appear as short refs such as `bq12`, the same in every tool. A ref works
+  wherever an element id does, for one session, until Synapse restarts.
+- The tool list no longer carries output schemas, which were 72% of it.
+- Actions compare up to 400,000 characters of page text (was 4,096), and settle lists
+  every changed line (was 40).
 - Agents read desktop windows in parallel (`observe`, `find`, settle, element
   actions). They used to take turns: a slow window delayed everyone. Now each read
   runs on its own thread, one at a time per window, and a frozen window only delays

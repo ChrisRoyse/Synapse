@@ -1319,6 +1319,7 @@ impl SessionLifecycleState {
     }
 
     fn cleanup_clipboard(&self, session_id: &str) -> SessionClipboardCleanupReport {
+        super::reply::forget_session(session_id);
         match self.session_clipboards.lock() {
             Ok(mut clipboards) => {
                 let buffer_count_before = clipboards.len();

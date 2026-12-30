@@ -10886,6 +10886,7 @@ impl SynapseService {
                     returned_count: located.returned_count,
                     truncated: located.truncated,
                     element_ids: located.element_ids,
+                    elements: located.elements,
                     frame: located.frame.map(browser_chrome_bridge_located_frame),
                     url: redact_url_for_public_readback(&located.url),
                     title: located.title,
@@ -10921,6 +10922,7 @@ impl SynapseService {
                 returned_count: 0,
                 truncated: false,
                 element_ids: Vec::new(),
+                elements: Vec::new(),
                 frame,
                 url: scope
                     .page_url
@@ -10981,6 +10983,7 @@ impl SynapseService {
             returned_count: element_ids.len(),
             truncated: located.truncated,
             element_ids,
+            elements: Vec::new(),
             frame: scope.frame_readback,
             url: redact_url_for_public_readback(&located.url),
             title: located.title,

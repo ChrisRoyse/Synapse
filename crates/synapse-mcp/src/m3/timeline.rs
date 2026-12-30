@@ -31,10 +31,7 @@ use synapse_storage::{cf, decode_json, timeline as timeline_codec};
 
 use crate::m1::mcp_error;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, required},
-};
+use super::permissions::{Permission, RequiredPermissions, required};
 
 /// Default number of matches returned when `limit` is omitted.
 pub const DEFAULT_LIMIT: u32 = 100;
@@ -74,11 +71,6 @@ pub struct TimelineSearchParams {
     /// Opaque continuation cursor from a previous response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-}
-
-#[must_use]
-pub const fn timeline_purge() -> M3ToolStub {
-    M3ToolStub::new("timeline_purge")
 }
 
 #[derive(Debug)]

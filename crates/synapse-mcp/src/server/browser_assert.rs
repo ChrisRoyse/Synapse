@@ -83,6 +83,9 @@ pub struct BrowserAriaSnapshotNode {
     pub element_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_element_id: Option<String>,
+    /// Placeholder, name attribute or id of an element that has no accessible name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     pub depth: u32,
     pub role: String,
     pub name: String,
@@ -1694,6 +1697,7 @@ async fn browser_aria_snapshot_bridge(
             .map(|node| BrowserAriaSnapshotNode {
                 element_id: node.element_id,
                 parent_element_id: node.parent_element_id,
+                hint: node.hint,
                 depth: node.depth,
                 role: node.role,
                 name: node.name,
@@ -2403,6 +2407,7 @@ fn build_aria_snapshot(
         out_nodes.push(BrowserAriaSnapshotNode {
             element_id: id,
             parent_element_id: node.parent.as_ref().map(ToString::to_string),
+            hint: None,
             depth,
             role: node.role.clone(),
             name: node.name.clone(),

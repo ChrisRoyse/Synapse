@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-screenshot-v8";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-element-matches-v10";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -113,7 +113,9 @@ const WEBSOCKET_CLOSE_CODE_RECONNECT_CLEANUP = 3001;
 const WEBSOCKET_CLOSE_AFTER_RESPONSE_DELAY_MS = 0;
 const MAINTENANCE_RECONNECT_PAUSE_MIN_MS = 1000;
 const MAINTENANCE_RECONNECT_PAUSE_MAX_MS = 900000;
-const MAX_PAGE_TEXT_CHARS = 4096;
+// Read before and after an action to tell what it changed; the reply holds only the
+// difference, so this must cover long pages.
+const MAX_PAGE_TEXT_CHARS = 400000;
 const MAX_PAGE_EVENT_BUFFER = 1000;
 const MAX_NETWORK_EVENT_BUFFER = 2000;
 const MAX_DOWNLOAD_EVENT_BUFFER = 1000;
@@ -4871,6 +4873,7 @@ async function handleLocateElements(params) {
     );
   }
   const elementIds = [];
+  const elements = [];
   for (const frame of resultFrames) {
     if (!Number.isSafeInteger(frame.frame_id)) {
       continue;
@@ -4878,11 +4881,13 @@ async function handleLocateElements(params) {
     const localIds = Array.isArray(frame.result?.local_element_ids)
       ? frame.result.local_element_ids
       : (frame.result?.local_element_id ? [frame.result.local_element_id] : []);
-    for (const localId of localIds) {
+    for (const [position, localId] of localIds.entries()) {
       if (elementIds.length >= limit) {
         break;
       }
-      elementIds.push(chromeBridgeElementId(selected.tabId, frame.frame_id, String(localId)));
+      const elementId = chromeBridgeElementId(selected.tabId, frame.frame_id, String(localId));
+      elementIds.push(elementId);
+      elements.push({ element_id: elementId, ...(frame.result?.descriptions?.[position] || {}) });
     }
     if (elementIds.length >= limit) {
       break;
@@ -4903,6 +4908,7 @@ async function handleLocateElements(params) {
     returned_count: elementIds.length,
     truncated: !nthSet && matchCount > elementIds.length,
     element_ids: elementIds,
+    elements,
     frame: frameScope.frame,
     readback_backend: frameScope.frame
       ? "chrome.webNavigation.getAllFrames frame locator + chrome.scripting.executeScript(debugger-free DOM locator)"
@@ -7536,8 +7542,8 @@ async function handleDomAction(params) {
   if (okFrames.length > 1 || totalMatches > 1 || ambiguousFrames.length > 0) {
     throw bridgeError(
       ERROR_CHROME_DOM_ELEMENT_AMBIGUOUS,
-      `domAction ${action} matched ${totalMatches} actionable element(s) across ${frameResults.length} frame(s); ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `domAction ${action} matches ${totalMatches} elements; pass one as element_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   const first = okFrames[0] || null;
@@ -7545,15 +7551,15 @@ async function handleDomAction(params) {
     const failed = frameResults.find((frame) => frame.result)?.result;
     throw bridgeError(
       String(failed?.error_code || ERROR_CHROME_DOM_ELEMENT_NOT_FOUND),
-      `domAction ${action} failed across ${frameResults.length} frame(s): ${String(failed?.error_detail || "no matching frame result")}; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `domAction ${action} failed: ${String(failed?.error_detail || "no matching frame result")}` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   if (!Number.isSafeInteger(first.frame_id)) {
     throw bridgeError(
       ERROR_CHROME_SCRIPTING_EXECUTE_FAILED,
-      `domAction ${action} resolved a frame without a targetable frame_id; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `domAction ${action} resolved a frame without a targetable frame_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
 
@@ -7583,8 +7589,8 @@ async function handleDomAction(params) {
   if (!actionResult.ok) {
     throw bridgeError(
       String(actionResult.error_code || ERROR_AXTREE_FAILED),
-      `domAction ${action} failed in resolved frame ${first.frame_id}: ${String(actionResult.error_detail || "")}; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `domAction ${action} failed in resolved frame ${first.frame_id}: ${String(actionResult.error_detail || "")}` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
 
@@ -7725,8 +7731,8 @@ async function handleCdpInput(params) {
     if (okFrames.length > 1 || totalMatches > 1 || ambiguousFrames.length > 0) {
       throw bridgeError(
         ERROR_CHROME_DOM_ELEMENT_AMBIGUOUS,
-        `cdpInput ${action} matched ${totalMatches} actionable element(s) across ${frameResults.length} frame(s); ` +
-          `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+        `cdpInput ${action} matches ${totalMatches} elements; pass one as element_id` +
+          `${describeFrameMatches(selected.tabId, frameResults)}`
       );
     }
     const first = okFrames[0] || null;
@@ -7734,8 +7740,8 @@ async function handleCdpInput(params) {
       const failed = frameResults.find((frame) => frame.result)?.result;
       throw bridgeError(
         String(failed?.error_code || ERROR_CHROME_DOM_ELEMENT_NOT_FOUND),
-        `cdpInput ${action} failed across ${frameResults.length} frame(s): ${String(failed?.error_detail || "no matching frame result")}; ` +
-          `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+        `cdpInput ${action} failed: ${String(failed?.error_detail || "no matching frame result")}` +
+          `${describeFrameMatches(selected.tabId, frameResults)}`
       );
     }
     if (first.frame_id !== 0) {
@@ -8580,8 +8586,8 @@ async function cdpTextInputTargetScript(selected, action, params, options) {
   if (okFrames.length > 1 || totalMatches > 1 || ambiguousFrames.length > 0) {
     throw bridgeError(
       ERROR_CHROME_DOM_ELEMENT_AMBIGUOUS,
-      `cdpInput ${action} ${request.operation} matched ${totalMatches} editable element(s) across ${frameResults.length} frame(s); ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `cdpInput ${action} ${request.operation} matches ${totalMatches} elements; pass one as element_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   const first = okFrames[0] || null;
@@ -8589,14 +8595,14 @@ async function cdpTextInputTargetScript(selected, action, params, options) {
     const failed = frameResults.find((frame) => frame.result)?.result;
     throw bridgeError(
       String(failed?.error_code || ERROR_CHROME_DOM_ELEMENT_NOT_FOUND),
-      `cdpInput ${action} ${request.operation} failed across ${frameResults.length} frame(s): ${String(failed?.error_detail || "no matching frame result")}; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `cdpInput ${action} ${request.operation} failed: ${String(failed?.error_detail || "no matching frame result")}` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   if (first.frame_id !== 0) {
     throw bridgeError(
       ERROR_CHROME_DOM_ACTION_UNSUPPORTED,
-      `cdpInput ${action} currently supports top-frame text targets only because chrome.debugger Input text dispatch uses the active page selection; ` +
+      `cdpInput ${action} currently supports top-frame text targets only because chrome.debugger Input text dispatch uses the active page selection` +
         `resolved frame_id=${first.frame_id}. Re-resolve a top-frame editor or use a raw-CDP frame-aware target.`
     );
   }
@@ -12490,8 +12496,8 @@ async function resolveCdpInputSelector(selected, action, label, selector, autoWa
   if (okFrames.length > 1 || totalMatches > 1 || ambiguousFrames.length > 0) {
     throw bridgeError(
       ERROR_CHROME_DOM_ELEMENT_AMBIGUOUS,
-      `cdpInput ${action} ${label} selector matched ${totalMatches} actionable element(s) across ${frameResults.length} frame(s); ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `cdpInput ${action} ${label} selector matches ${totalMatches} elements; pass one as element_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   const first = okFrames[0] || null;
@@ -12499,14 +12505,14 @@ async function resolveCdpInputSelector(selected, action, label, selector, autoWa
     const failed = frameResults.find((frame) => frame.result)?.result;
     throw bridgeError(
       String(failed?.error_code || ERROR_CHROME_DOM_ELEMENT_NOT_FOUND),
-      `cdpInput ${action} ${label} selector failed across ${frameResults.length} frame(s): ${String(failed?.error_detail || "no matching frame result")}; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `cdpInput ${action} ${label} selector failed: ${String(failed?.error_detail || "no matching frame result")}` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   if (first.frame_id !== 0) {
     throw bridgeError(
       ERROR_CHROME_DOM_ACTION_UNSUPPORTED,
-      `cdpInput ${action} currently supports top-frame drag targets only because Input coordinates and HTML5 dispatch are same-document scoped; ` +
+      `cdpInput ${action} currently supports top-frame drag targets only because Input coordinates and HTML5 dispatch are same-document scoped` +
         `${label}_frame_id=${first.frame_id}. Re-resolve top-frame elements or use a raw-CDP frame-aware target.`
     );
   }
@@ -12908,13 +12914,13 @@ async function dispatchHtml5DragDrop(tabId, sourceSelector, targetSelector, para
   if (!result || typeof result !== "object") {
     throw bridgeError(
       ERROR_CHROME_SCRIPTING_EXECUTE_FAILED,
-      `html5_drag returned no structured result; frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `html5_drag returned no structured result${describeFrameMatches(tabId, frameResults)}`
     );
   }
   if (!result.ok) {
     throw bridgeError(
       String(result.error_code || ERROR_CHROME_DOM_ACTION_UNSUPPORTED),
-      `html5_drag failed: ${String(result.error_detail || "")}; frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `html5_drag failed: ${String(result.error_detail || "")}${describeFrameMatches(tabId, frameResults)}`
     );
   }
   return {
@@ -15817,6 +15823,33 @@ function frameExecutionResults(results) {
   }));
 }
 
+// Says which elements matched, so an agent can pick one by its element id.
+function describeFrameMatches(tabId, frameResults) {
+  const lines = [];
+  for (const frame of frameResults) {
+    const result = frame?.result || {};
+    for (const match of Array.isArray(result.candidates) ? result.candidates : []) {
+      const words = [
+        chromeBridgeElementId(tabId, frame.frame_id, match.path),
+        match.role || match.tag_name,
+        match.accessible_name || match.text ? `"${match.accessible_name || match.text}"` : "",
+        match.id ? `#${match.id}` : "",
+        match.name_attr ? `name=${match.name_attr}` : "",
+        match.visible === false ? "hidden" : "",
+        match.enabled === false ? "disabled" : ""
+      ];
+      lines.push(words.filter(Boolean).join(" "));
+    }
+    if (frameResults.length > 1 && !result.ok && result.error_detail && !Array.isArray(result.candidates)) {
+      lines.push(`frame ${frame.frame_id}: ${trimForReadback(result.error_detail, 240)}`);
+    }
+  }
+  if (lines.length > 0) {
+    return `:\n${lines.join("\n")}`;
+  }
+  return frameResults.length > 1 ? ` (searched ${frameResults.length} frames)` : "";
+}
+
 function summarizeFrameExecutionResult(frame) {
   const result = frame?.result && typeof frame.result === "object" ? frame.result : {};
   const text = typeof result.text === "string" ? result.text : null;
@@ -16214,7 +16247,7 @@ function frameResolvedMatchCount(frame) {
 }
 
 function aggregatePageTextFrames(frames, maxChars) {
-  const limit = Number.isSafeInteger(maxChars) && maxChars >= 0 ? Math.min(maxChars, 65536) : 4096;
+  const limit = Number.isSafeInteger(maxChars) && maxChars >= 0 ? Math.min(maxChars, 400000) : 4096;
   const availableFrames = frames.filter((frame) => frame.result && typeof frame.result === "object");
   if (availableFrames.length === 0) {
     return null;
@@ -17309,7 +17342,7 @@ async function tabPageVitalsState(tabId) {
 }
 
 function readPageTextInPage(maxChars) {
-  const limit = Number.isSafeInteger(maxChars) && maxChars >= 0 ? Math.min(maxChars, 65536) : 4096;
+  const limit = Number.isSafeInteger(maxChars) && maxChars >= 0 ? Math.min(maxChars, 400000) : 4096;
   const source =
     document.body && typeof document.body.innerText === "string"
       ? document.body.innerText
@@ -17613,6 +17646,7 @@ function runAssertPollInPage(request) {
     local_element_id: selected ? domPath(selected) : null,
     local_element_ids: returned.map(domPath),
     element_states: elementStates,
+    descriptions: returned.map(describe),
     truncated: candidates.length > returned.length && !Number.isSafeInteger(loc.nth),
     element_state: selected ? elementState(selected) : null,
     url: String(location.href || ""),
@@ -17796,6 +17830,27 @@ function runAssertPollInPage(request) {
     }
     const index = nth < 0 ? elements.length + nth : nth;
     return index >= 0 && index < elements.length ? [elements[index]] : [];
+  }
+
+  function describe(element) {
+    const secret = String(element.type || "").toLowerCase() === "password";
+    const value = "value" in element ? String(element.value ?? "") : "";
+    const cut = (text) => String(text || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    return {
+      tag_name: tag(element),
+      role: inferRole(element),
+      accessible_name: cut(accessibleName(element)),
+      text: cut(element.innerText || element.textContent),
+      id: String(element.id || ""),
+      name_attr: String(element.getAttribute("name") || ""),
+      type_attr: String(element.getAttribute("type") || ""),
+      value: secret ? "" : cut(value),
+      value_len: value.length,
+      href: element.getAttribute("href") || "",
+      checked: checkedState(element),
+      visible: isElementVisible(element),
+      enabled: isElementEnabled(element)
+    };
   }
 
   function elementState(element) {
@@ -19295,6 +19350,7 @@ function runAriaSnapshotInPage(request) {
       depth,
       role,
       name,
+      hint: name ? null : stringOrNull(element.getAttribute("placeholder") || element.getAttribute("name") || element.id),
       value: sensitive ? null : rawValue,
       enabled: isElementEnabled(element),
       focused: document.activeElement === element,
@@ -20681,8 +20737,8 @@ async function handleSetFieldValue(params) {
   if (okFrames.length > 1 || totalMatches > 1) {
     throw bridgeError(
       ERROR_AXTREE_FAILED,
-      `setFieldValue matched ${totalMatches} editable element(s) across ${frameResults.length} frame(s); ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `setFieldValue matches ${totalMatches} elements; pass one as element_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   const first = okFrames[0] || null;
@@ -20691,14 +20747,14 @@ async function handleSetFieldValue(params) {
     throw bridgeError(
       ERROR_AXTREE_FAILED,
       `setFieldValue failed across ${frameResults.length} frame(s): code=${String(failed?.error_code || "UNKNOWN")} ` +
-        `detail=${String(failed?.error_detail || "no matching frame result")}; frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+        `detail=${String(failed?.error_detail || "no matching frame result")}${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   if (!Number.isSafeInteger(first.frame_id)) {
     throw bridgeError(
       ERROR_AXTREE_FAILED,
-      `setFieldValue resolved a frame without a targetable frame_id; ` +
-        `frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+      `setFieldValue resolved a frame without a targetable frame_id` +
+        `${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   if (String(first.result.editable_kind || "") === "contenteditable") {
@@ -20747,7 +20803,7 @@ async function handleSetFieldValue(params) {
     throw bridgeError(
       ERROR_AXTREE_FAILED,
       `setFieldValue failed in resolved frame ${first.frame_id}: code=${String(result.error_code || "UNKNOWN")} ` +
-        `detail=${String(result.error_detail || "")}; frame_results=${JSON.stringify(frameResults.map(summarizeFrameExecutionResult).slice(0, 8))}`
+        `detail=${String(result.error_detail || "")}${describeFrameMatches(selected.tabId, frameResults)}`
     );
   }
   return {
@@ -21195,6 +21251,7 @@ function prefixAriaSnapshotNode(node, tabId, frameId) {
     depth: Number.isSafeInteger(node?.depth) ? node.depth : 0,
     role: String(node?.role || "generic"),
     name: String(node?.name || ""),
+    hint: node?.hint == null ? null : String(node.hint),
     value: node?.value == null ? null : String(node.value),
     enabled: node?.enabled !== false,
     focused: Boolean(node?.focused),
@@ -22110,7 +22167,7 @@ async function performDomActionInPage(request) {
       return fail(ERROR_ELEMENT_AMBIGUOUS, `${filtered.length} DOM elements matched ${locatorDebug(loc)}`, {
         matched_count: filtered.length,
         resolved_by: resolvedBy,
-        candidates: filtered.slice(0, 5).map(elementSummary)
+        candidates: filtered.slice(0, 40).map((match) => ({ path: pathOf(match), ...elementSummary(match) }))
       });
     }
     return {
@@ -23283,17 +23340,30 @@ async function performDomActionInPage(request) {
   }
 
   function locatorDebug(loc) {
-    return JSON.stringify({
-      selector: loc.selector || null,
-      elementId: loc.elementId || null,
-      role: loc.role || null,
-      name: loc.name || null,
-      value: loc.value || null,
-      option: loc.option || null,
-      optionLabel: loc.optionLabel || null,
-      optionIndex: loc.optionIndex,
-      options_count: Array.isArray(loc.options) ? loc.options.length : 0
-    });
+    return ["selector", "elementId", "role", "name", "value", "option", "optionLabel", "optionIndex"]
+      .filter((key) => loc[key] !== null && loc[key] !== undefined && loc[key] !== "")
+      .map((key) => `${key}=${JSON.stringify(loc[key])}`)
+      .join(" ");
+  }
+
+  // The path part of an element id; "s" steps into an open shadow root.
+  function pathOf(element) {
+    const parts = [];
+    let current = element;
+    while (current instanceof Element && current !== document.documentElement) {
+      const parent = current.parentElement;
+      const root = current.parentNode;
+      if (parent) {
+        parts.unshift(Array.prototype.indexOf.call(parent.children, current));
+        current = parent;
+      } else if (root instanceof ShadowRoot) {
+        parts.unshift("s", Array.prototype.indexOf.call(root.children, current));
+        current = root.host;
+      } else {
+        break;
+      }
+    }
+    return [0, ...parts].join(".");
   }
 
   function normalizeText(value) {

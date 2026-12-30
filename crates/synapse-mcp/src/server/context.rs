@@ -58,42 +58,9 @@ impl SynapseService {
         Ok(self.m1_state()?.perception_context())
     }
 
-    pub(super) fn instructions(&self) -> &'static str {
-        let recording_enabled = self
-            .m2_state
-            .lock()
-            .is_ok_and(|state| state.recording_enabled());
-        let m3_has_tools = !crate::m3::m3_tool_stubs().is_empty();
-        let m3_scaffold_ready = self.m3_state.lock().is_ok_and(|state| {
-            let _state_readback = (
-                state.db_path.as_ref(),
-                state.profile_dir.as_ref(),
-                state.reflex_disabled,
-                state.bearer_token.as_ref(),
-                state.permission_grants.names(),
-                state.enable_audio,
-                state.allow_unknown_profile,
-                state.shutdown_cancel.is_cancelled(),
-                state.shutdown_reason,
-                state
-                    .connection_closed_cancel
-                    .as_ref()
-                    .map(CancellationToken::is_cancelled),
-            );
-            state.scaffold_ready() && m3_has_tools
-        });
-        match (recording_enabled, m3_scaffold_ready) {
-            (true, true) => {
-                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and a facade tool surface (recording enabled)"
-            }
-            (false, true) => {
-                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and a facade tool surface"
-            }
-            (true, false) => {
-                "Synapse MCP server with M1 perception and M2 action (recording enabled)"
-            }
-            (false, false) => "Synapse MCP server with M1 perception and M2 action",
-        }
+    #[allow(clippy::unused_self)]
+    pub(super) const fn instructions(&self) -> &'static str {
+        "Synapse reads and operates this Windows computer in the background: desktop windows, the user's own Chrome, shell and processes. It never takes the user's focus, mouse or keyboard. Replies are compact text: values left out are empty, normal or unchanged. Elements appear as short refs such as bq12; pass a ref wherever an element id is accepted. A ref stays valid for your session until Synapse restarts. Positions are x,y widthxheight. After an action, + and - mark lines the page gained and lost."
     }
 
     pub(super) fn require_m3_permissions(

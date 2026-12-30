@@ -17,10 +17,7 @@ use synapse_storage::{cf, decode_json, encode_json};
 
 use crate::m1::mcp_error;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, required},
-};
+use super::permissions::{Permission, RequiredPermissions, required};
 
 const CONSENT_PREFIX: &str = "audit_export/v1/consent/";
 const DEFAULT_MAX_EXPORT_ROWS: u32 = 100;
@@ -222,11 +219,6 @@ struct RedactionStats {
     rows_redacted: u64,
     fields_redacted: u64,
     redacted_by_class: BTreeMap<String, u64>,
-}
-
-#[must_use]
-pub const fn audit_export_bundle() -> M3ToolStub {
-    M3ToolStub::new("audit_export_bundle")
 }
 
 #[must_use]

@@ -14,7 +14,6 @@ use synapse_storage::{DiskPressureLevel, GcReport, PressureReport, cf};
 use crate::m1::mcp_error;
 
 use super::{
-    M3ToolStub,
     audit_retention::{
         AUDIT_RETENTION_MODE, AuditRetentionPolicy, AuditRetentionReport, AuditRetentionRunConfig,
         audit_retention_policies, run_audit_retention, validate_audit_retention_config,
@@ -192,26 +191,6 @@ pub struct StoragePressureReport {
 pub struct StoragePressureLevel {
     pub name: String,
     pub value: u8,
-}
-
-#[must_use]
-pub const fn storage_inspect() -> M3ToolStub {
-    M3ToolStub::new("storage_inspect")
-}
-
-#[must_use]
-pub const fn storage_put_probe_rows() -> M3ToolStub {
-    M3ToolStub::new("storage_put_probe_rows")
-}
-
-#[must_use]
-pub const fn storage_gc_once() -> M3ToolStub {
-    M3ToolStub::new("storage_gc_once")
-}
-
-#[must_use]
-pub const fn storage_pressure_sample() -> M3ToolStub {
-    M3ToolStub::new("storage_pressure_sample")
 }
 
 #[must_use]

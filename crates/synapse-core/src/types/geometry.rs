@@ -158,7 +158,8 @@ pub struct Size {
 }
 
 pub type SessionId = String;
-const ELEMENT_ID_SCHEMA_PATTERN: &str = r"^-?0x[0-9a-fA-F]+:[0-9a-fA-F]+$";
+/// Tools also accept the short refs (`bq12`) that replies use in place of element ids.
+const ELEMENT_ID_SCHEMA_PATTERN: &str = r"^(-?0x[0-9a-fA-F]+:[0-9a-fA-F]+|[a-z]{2}[0-9]+)$";
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

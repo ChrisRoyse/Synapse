@@ -12,10 +12,7 @@ use synapse_storage::{cf, decode_json, encode_json};
 
 use crate::m1::mcp_error;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, required},
-};
+use super::permissions::{Permission, RequiredPermissions, required};
 
 mod aggregate;
 mod model;
@@ -31,11 +28,6 @@ pub use model::{
     ProfileQualityScore, ProfileQualitySnapshot, ProfileQualitySource,
     ProfileQualityVersionSummary,
 };
-
-#[must_use]
-pub const fn profile_quality_refresh() -> M3ToolStub {
-    M3ToolStub::new("profile_quality_refresh")
-}
 
 #[must_use]
 pub fn required_permissions_refresh(_params: &ProfileQualityRefreshParams) -> RequiredPermissions {

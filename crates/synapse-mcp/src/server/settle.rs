@@ -32,8 +32,6 @@ const READ_FAILURE_GRACE: Duration = Duration::from_secs(3);
 const RENDER_START_TIMEOUT_MS: u64 = 2_000;
 const WINDOW_TREE_DEPTH: u32 = 16;
 const MAX_PAGE_CHARS: u32 = 50_000;
-const MAX_REPORTED_LINES: usize = 40;
-const MAX_REPORTED_LINE_CHARS: usize = 200;
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -68,9 +66,9 @@ pub struct SettleReport {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url_before: Option<String>,
-    /// Text and controls that are new, first 40.
+    /// Text and controls that are new.
     pub added: Vec<String>,
-    /// Text and controls that are gone, first 40.
+    /// Text and controls that are gone.
     pub removed: Vec<String>,
     pub added_total: usize,
     pub removed_total: usize,
@@ -367,13 +365,9 @@ impl SynapseService {
             title: current.title,
             added_total: added.len(),
             removed_total: removed.len(),
-            added: reported(added),
-            removed: reported(removed),
-            still_changing: if settled {
-                Vec::new()
-            } else {
-                reported(still_changing)
-            },
+            added: added,
+            removed: removed,
+            still_changing: if settled { Vec::new() } else { still_changing },
             partial: current.partial,
             last_read_error: if settled { None } else { last_read_error },
         })
@@ -572,23 +566,6 @@ fn difference(before: &[String], after: &[String]) -> (Vec<String>, Vec<String>)
             .collect()
     }
     (only_in(after, before), only_in(before, after))
-}
-
-fn reported(lines: Vec<String>) -> Vec<String> {
-    lines
-        .into_iter()
-        .take(MAX_REPORTED_LINES)
-        .map(|line| {
-            if line.chars().count() <= MAX_REPORTED_LINE_CHARS {
-                line
-            } else {
-                line.chars()
-                    .take(MAX_REPORTED_LINE_CHARS)
-                    .chain(std::iter::once('…'))
-                    .collect()
-            }
-        })
-        .collect()
 }
 
 fn millis(duration: Duration) -> u64 {

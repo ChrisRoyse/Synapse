@@ -22,10 +22,7 @@ use synapse_storage::{cf, decode_json, encode_json};
 
 use crate::m1::mcp_error;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, required},
-};
+use super::permissions::{Permission, RequiredPermissions, required};
 
 const REGISTRY_PREFIX: &str = "profile_registry/v1/";
 const SOURCE_PREFIX: &str = "profile_registry/v1/source/";
@@ -749,41 +746,6 @@ const BUILTIN_TRUST_ROOTS: &[TrustRoot] = &[TrustRoot {
     public_key_hex: SYNTHETIC_FIXTURE_PUBLIC_KEY_HEX,
     trust_domain: "local-fixture",
 }];
-
-#[must_use]
-pub const fn profile_registry_query() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_query")
-}
-
-#[must_use]
-pub const fn profile_registry_install() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_install")
-}
-
-#[must_use]
-pub const fn profile_registry_disable() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_disable")
-}
-
-#[must_use]
-pub const fn profile_registry_export() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_export")
-}
-
-#[must_use]
-pub const fn profile_registry_import() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_import")
-}
-
-#[must_use]
-pub const fn profile_registry_rollback() -> M3ToolStub {
-    M3ToolStub::new("profile_registry_rollback")
-}
-
-#[must_use]
-pub const fn audit_intelligence_query() -> M3ToolStub {
-    M3ToolStub::new("audit_intelligence_query")
-}
 
 #[must_use]
 pub fn required_permissions_query(_params: &ProfileRegistryQueryParams) -> RequiredPermissions {

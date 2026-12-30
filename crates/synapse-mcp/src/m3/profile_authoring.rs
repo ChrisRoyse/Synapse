@@ -17,9 +17,8 @@ use synapse_storage::{cf, decode_json, encode_json};
 
 use crate::m1::mcp_error;
 
-use super::{
-    M3ToolStub,
-    permissions::{Permission, RequiredPermissions, normalize_replay_path, replay_root, required},
+use super::permissions::{
+    Permission, RequiredPermissions, normalize_replay_path, replay_root, required,
 };
 
 const AUTHORING_PREFIX: &str = "profile_authoring/v1/";
@@ -227,31 +226,6 @@ pub struct ProfileAuthoringExportResponse {
     pub candidate_id: String,
     pub profile_id: ProfileId,
     pub state: String,
-}
-
-#[must_use]
-pub const fn profile_authoring_generate() -> M3ToolStub {
-    M3ToolStub::new("profile_authoring_generate")
-}
-
-#[must_use]
-pub const fn profile_authoring_list() -> M3ToolStub {
-    M3ToolStub::new("profile_authoring_list")
-}
-
-#[must_use]
-pub const fn profile_authoring_inspect() -> M3ToolStub {
-    M3ToolStub::new("profile_authoring_inspect")
-}
-
-#[must_use]
-pub const fn profile_authoring_decide() -> M3ToolStub {
-    M3ToolStub::new("profile_authoring_decide")
-}
-
-#[must_use]
-pub const fn profile_authoring_export() -> M3ToolStub {
-    M3ToolStub::new("profile_authoring_export")
 }
 
 #[must_use]

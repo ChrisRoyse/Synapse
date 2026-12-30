@@ -43,7 +43,6 @@ const ENABLE_AUDIO_ENV: &str = "SYNAPSE_ENABLE_AUDIO";
 const ALLOW_UNKNOWN_PROFILE_ENV: &str = "SYNAPSE_ALLOW_UNKNOWN_PROFILE";
 const ALLOWED_PERMISSIONS_ENV: &str = "SYNAPSE_MCP_ALLOWED_PERMISSIONS";
 const BIND_ENV: &str = "SYNAPSE_BIND";
-const BEARER_TOKEN_ENV: &str = "SYNAPSE_BEARER_TOKEN";
 const AUDIO_LOOPBACK_ENV: &str = "SYNAPSE_AUDIO_LOOPBACK";
 const MAX_SUBSCRIPTIONS_ENV: &str = "SYNAPSE_MAX_SUBSCRIPTIONS";
 const DEFAULT_BIND: &str = "127.0.0.1:7700";
@@ -59,7 +58,6 @@ pub struct M3ServiceConfig {
     pub profile_dir: Option<PathBuf>,
     pub reflex_disabled: bool,
     pub bind: String,
-    pub bearer_token: Option<String>,
     pub max_subscriptions: NonZeroUsize,
     pub enable_audio: bool,
     pub allow_unknown_profile: bool,
@@ -95,7 +93,6 @@ impl M3ServiceConfig {
             profile_dir,
             reflex_disabled,
             bind,
-            bearer_token: std::env::var(BEARER_TOKEN_ENV).ok(),
             max_subscriptions,
             enable_audio,
             allow_unknown_profile,
@@ -134,7 +131,6 @@ impl M3ServiceConfig {
                 storage_pressure_free_bytes_sample_raw.as_deref(),
             )?,
             bind: std::env::var(BIND_ENV).unwrap_or_else(|_| DEFAULT_BIND.to_owned()),
-            bearer_token: std::env::var(BEARER_TOKEN_ENV).ok(),
             max_subscriptions: parse_max_subscriptions_env(max_subscriptions_raw.as_deref())?,
             allowed_permissions: std::env::var(ALLOWED_PERMISSIONS_ENV).ok(),
         })
@@ -151,10 +147,8 @@ pub struct M3State {
     pub profile_dir: Option<PathBuf>,
     pub reflex_disabled: bool,
     pub bind: String,
-    pub bearer_token: Option<String>,
     pub shutdown_cancel: CancellationToken,
     pub shutdown_reason: &'static str,
-    pub connection_closed_cancel: Option<CancellationToken>,
     pub permission_grants: PermissionGrants,
     /// Where the startup `permission_grants` came from (#1559): an explicit
     /// operator config (`SYNAPSE_MCP_ALLOWED_PERMISSIONS` env / `--allowed-permissions`
@@ -210,7 +204,6 @@ pub fn shared_m3_state_from_config_with_shutdown_reason_and_sse_state(
     config: M3ServiceConfig,
     shutdown_cancel: CancellationToken,
     shutdown_reason: &'static str,
-    connection_closed_cancel: Option<CancellationToken>,
     sse_state: SseState,
 ) -> Result<SharedM3State> {
     Ok(Arc::new(Mutex::new(
@@ -218,7 +211,6 @@ pub fn shared_m3_state_from_config_with_shutdown_reason_and_sse_state(
             config,
             shutdown_cancel,
             shutdown_reason,
-            connection_closed_cancel,
             sse_state,
         )?,
     )))
@@ -231,7 +223,6 @@ impl M3State {
             config,
             CancellationToken::new(),
             "shutdown",
-            None,
             sse_state,
         )
     }
@@ -240,14 +231,12 @@ impl M3State {
         config: M3ServiceConfig,
         shutdown_cancel: CancellationToken,
         shutdown_reason: &'static str,
-        connection_closed_cancel: Option<CancellationToken>,
         sse_state: SseState,
     ) -> Result<Self> {
         Self::from_parts_with_sse_state(
             config.db_path,
             config.profile_dir,
             Some(bool_env_value(config.reflex_disabled)),
-            config.bearer_token,
             Some(config.bind),
             Some(bool_env_value(config.enable_audio)),
             Some(bool_env_value(config.allow_unknown_profile)),
@@ -256,7 +245,6 @@ impl M3State {
             config.storage_pressure_free_bytes_sample,
             shutdown_cancel,
             shutdown_reason,
-            connection_closed_cancel,
             sse_state,
         )
     }
@@ -266,7 +254,6 @@ impl M3State {
         db_path: Option<PathBuf>,
         profile_dir: Option<PathBuf>,
         reflex_disabled: Option<&str>,
-        bearer_token: Option<String>,
         bind: Option<String>,
         enable_audio: Option<&str>,
         allow_unknown_profile: Option<&str>,
@@ -275,7 +262,6 @@ impl M3State {
         storage_pressure_free_bytes_sample: Option<u64>,
         shutdown_cancel: CancellationToken,
         shutdown_reason: &'static str,
-        connection_closed_cancel: Option<CancellationToken>,
         sse_state: SseState,
     ) -> Result<Self> {
         let enable_audio = parse_bool_env(ENABLE_AUDIO_ENV, enable_audio)?;
@@ -297,10 +283,8 @@ impl M3State {
             bind: bind
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| DEFAULT_BIND.to_owned()),
-            bearer_token: bearer_token.filter(|value| !value.is_empty()),
             shutdown_cancel,
             shutdown_reason,
-            connection_closed_cancel,
             permission_grants,
             permission_grants_source,
             enable_audio,
@@ -323,11 +307,6 @@ impl M3State {
             audit_session: None,
             mcp_audit_sessions: BTreeMap::new(),
         })
-    }
-
-    #[must_use]
-    pub const fn scaffold_ready(&self) -> bool {
-        !self.bind.is_empty()
     }
 
     pub fn ensure_profile_runtime(
@@ -560,52 +539,6 @@ fn local_synapse_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map_or_else(std::env::temp_dir, PathBuf::from)
         .join("synapse")
-}
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct M3ToolStub {
-    pub name: &'static str,
-}
-
-impl M3ToolStub {
-    #[must_use]
-    pub const fn new(name: &'static str) -> Self {
-        Self { name }
-    }
-}
-
-#[must_use]
-pub const fn m3_tool_stubs() -> [M3ToolStub; 29] {
-    [
-        subscribe::subscribe(),
-        subscribe::subscribe_cancel(),
-        reflex::reflex_register(),
-        reflex::reflex_cancel(),
-        reflex::reflex_list(),
-        reflex::reflex_history(),
-        profile::profile_list(),
-        profile::profile_activate(),
-        profile_authoring::profile_authoring_generate(),
-        profile_authoring::profile_authoring_list(),
-        profile_authoring::profile_authoring_inspect(),
-        profile_authoring::profile_authoring_decide(),
-        profile_authoring::profile_authoring_export(),
-        profile_quality::profile_quality_refresh(),
-        profile_registry::profile_registry_query(),
-        profile_registry::profile_registry_install(),
-        profile_registry::profile_registry_disable(),
-        profile_registry::profile_registry_export(),
-        profile_registry::profile_registry_import(),
-        profile_registry::profile_registry_rollback(),
-        profile_registry::audit_intelligence_query(),
-        audit_export::audit_export_bundle(),
-        audio::audio_tail(),
-        audio::audio_transcribe(),
-        storage::storage_inspect(),
-        storage::storage_put_probe_rows(),
-        storage::storage_gc_once(),
-        storage::storage_pressure_sample(),
-        timeline::timeline_purge(),
-    ]
 }
 
 fn parse_bool_env(name: &str, value: Option<&str>) -> Result<bool> {

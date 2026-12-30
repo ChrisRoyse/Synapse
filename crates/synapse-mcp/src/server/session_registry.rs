@@ -189,6 +189,10 @@ impl SessionRegistry {
         transitioned
     }
 
+    pub(crate) fn client_name(&self, session_id: &str) -> Option<String> {
+        self.entries.get(session_id)?.client_name.clone()
+    }
+
     pub(crate) fn reads(&self, now_unix_ms: u64) -> Vec<SessionRegistryRead> {
         self.entries
             .values()
