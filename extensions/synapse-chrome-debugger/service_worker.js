@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-settle-v4";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-click-v5";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -12664,16 +12664,20 @@ async function dispatchCdpInput(tabId, action, point, options = {}) {
       const button = String(options.button || "left");
       const modifiers = cdpModifierBitmask(options.modifiers);
       const dispatched = [];
-      // Move first so :hover/pointer state matches a real click.
-      await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+      // Move first so :hover/pointer state matches a real click. Its answer is not
+      // awaited before the press: a move waits for the page's next frame, which takes
+      // up to a second in a background tab, while a press delivers both at once.
+      let moved = sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
         type: "mouseMoved", x: point.x, y: point.y, button: "none", modifiers, pointerType: "mouse"
       });
       dispatched.push("mouseMoved");
       const pairs = action === "dblclick" ? 2 : 1;
       for (let clickCount = 1; clickCount <= pairs; clickCount += 1) {
-        await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+        const pressed = sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
           type: "mousePressed", x: point.x, y: point.y, button, buttons: 1, clickCount, modifiers, pointerType: "mouse"
         });
+        await Promise.all([moved, pressed]);
+        moved = null;
         await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
           type: "mouseReleased", x: point.x, y: point.y, button, buttons: 0, clickCount, modifiers, pointerType: "mouse"
         });
