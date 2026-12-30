@@ -4229,14 +4229,15 @@ impl SynapseService {
         params: ActPressParams,
         boundary: OperatorPanicActionBoundary,
     ) -> Result<ActPressResponse, ErrorData> {
-        let endpoint = synapse_a11y::endpoint_for_window(window_hwnd).ok_or_else(|| {
-            mcp_error(
-                error_codes::A11Y_CDP_UNREACHABLE,
-                format!(
-                    "act_press background CDP target requires a reachable CDP endpoint for window_hwnd {window_hwnd:#x}"
-                ),
+        let Some(endpoint) = synapse_a11y::endpoint_for_window(window_hwnd) else {
+            return crate::m2::act_press_chrome_bridge_target(
+                window_hwnd,
+                &cdp_target_id,
+                params,
+                boundary,
             )
-        })?;
+            .await;
+        };
         let before = if params.verify_delta {
             Some(
                 self.capture_cdp_keyboard_delta_signature(&endpoint, &cdp_target_id)

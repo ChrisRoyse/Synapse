@@ -38,7 +38,7 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-covered-input-v2";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-background-input-v3";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
     "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
@@ -9022,6 +9022,42 @@ pub async fn cdp_input(
         .await
 }
 
+/// Presses keys in one tab through the bridge. The extension fails the command
+/// unless the page itself saw every key as a trusted keydown (or navigated).
+pub async fn press_keys(
+    hwnd: i64,
+    target_id: &str,
+    strokes: &[synapse_a11y::CdpKeyStroke],
+    hold_ms: u32,
+) -> Result<Value, ChromeDebuggerBridgeError> {
+    ensure_normal_bridge_external_popup_suppressed(hwnd, "cdpInput")?;
+    let keys: Vec<Value> = strokes
+        .iter()
+        .map(|stroke| {
+            json!({
+                "key": stroke.key,
+                "code": stroke.code,
+                "vk": stroke.windows_virtual_key_code,
+                "text": stroke.text,
+                "unmodifiedText": stroke.unmodified_text,
+                "modifierBit": stroke.modifier_bit,
+                "location": stroke.location,
+            })
+        })
+        .collect();
+    let params = json!({
+        "hwnd": hwnd,
+        "targetIdHint": target_id,
+        "action": "press_keys",
+        "keys": keys,
+        "holdMs": hold_ms,
+    });
+    let timeout = COMMAND_TIMEOUT + Duration::from_millis(u64::from(hold_ms));
+    bridge()
+        .send_command_with_timeout("cdpInput", params, timeout)
+        .await
+}
+
 pub struct ChromeDebuggerCoordinateClickRequest<'a> {
     pub hwnd: i64,
     pub target_id: &'a str,
@@ -10412,7 +10448,6 @@ fn chrome_response_readback_summary(kind: &str, result: Option<&Value>) -> Optio
             "auto_wait_unmet_predicates": result.get("auto_wait_readback")
                 .and_then(|value| value.get("unmet_predicates")),
             "readback_backend": result.get("readback_backend"),
-            "tab_activation_for_touch": result.get("tab_activation_for_touch"),
             "frame_id": result.get("frame_id"),
             "frame_result_count": result.get("frame_result_count"),
             "target_candidate_count": result.get("target_candidate_count"),

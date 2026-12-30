@@ -127,6 +127,56 @@ pub(crate) async fn act_press_cdp_target(
     })
 }
 
+/// Key press in a tab of the user's own Chrome, which has no CDP port: the Chrome
+/// bridge sends it and the page confirms it.
+pub(crate) async fn act_press_chrome_bridge_target(
+    window_hwnd: i64,
+    cdp_target_id: &str,
+    params: ActPressParams,
+    boundary: super::OperatorPanicActionBoundary,
+) -> Result<ActPressResponse, ErrorData> {
+    let started = Instant::now();
+    let keys = keys::normalized_keys(&params.keys)?;
+    validate_hold_ms(params.hold_ms)?;
+    let strokes = cdp_key_strokes(&keys)?;
+    boundary.ensure("immediately_before_chrome_bridge_press_keys")?;
+    let readback = crate::chrome_debugger_bridge::press_keys(
+        window_hwnd,
+        cdp_target_id,
+        &strokes,
+        params.hold_ms,
+    )
+    .await
+    .map_err(|error| {
+        mcp_error(
+            error.code(),
+            format!(
+                "act_press Chrome bridge key input failed for target {cdp_target_id:?}: {}",
+                error.detail()
+            ),
+        )
+    })?;
+    Ok(ActPressResponse {
+        ok: true,
+        keys_pressed: u32::try_from(keys.len()).unwrap_or(u32::MAX),
+        elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+        backend_used: backend_used_name(params.backend.to_backend()).to_owned(),
+        backend_tier_used: "chrome_bridge".to_owned(),
+        required_foreground: false,
+        postcondition: super::postcondition::ActPostcondition {
+            status: "observed_delivery".to_owned(),
+            observed_delta: None,
+            source_of_truth: Some("page_keydown_listener".to_owned()),
+            before_signature: None,
+            after_signature: None,
+            detail: Some(format!(
+                "trusted keydown received by the page: {}; page navigated: {}",
+                readback["keys_received_by_page"], readback["page_navigated"]
+            )),
+        },
+    })
+}
+
 pub(crate) async fn act_press_postmessage_target(
     root_hwnd: i64,
     params: ActPressParams,
@@ -278,7 +328,16 @@ fn cdp_key_stroke(
         "super" => cdp_named_stroke("Meta", "MetaLeft", 91, None, None, 4, Some(1)),
         "backspace" => cdp_named_stroke("Backspace", "Backspace", 8, None, None, 0, None),
         "tab" => cdp_named_stroke("Tab", "Tab", 9, None, None, 0, None),
-        "enter" => cdp_named_stroke("Enter", "Enter", 13, None, None, 0, None),
+        // Without text Chrome skips keypress, and Enter would not submit a form.
+        "enter" => cdp_named_stroke(
+            "Enter",
+            "Enter",
+            13,
+            text_allowed.then(|| "\r".to_owned()),
+            None,
+            0,
+            None,
+        ),
         "esc" => cdp_named_stroke("Escape", "Escape", 27, None, None, 0, None),
         "space" => cdp_named_stroke(
             " ",

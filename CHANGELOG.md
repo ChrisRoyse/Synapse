@@ -15,6 +15,12 @@
 - The daemon no longer freezes when the laptop runs on battery. Its scheduled task
   used Windows' default priority, which Windows starves on battery (no answer for
   10-30 s at a time); setup now registers it at normal priority.
+- Chrome Bridge 0.1.6: agents no longer switch Chrome's visible tab to click, tap,
+  type or drag, and input to different tabs runs in parallel. Key presses
+  (`act` verbs `key` and `press`) now work in ordinary Chrome tabs; the page must
+  confirm it received them, and Enter submits forms. A click that starts a slow
+  page load is reported as delivered instead of failed.
+- The daemon opts out of Windows' battery slowdown for background programs.
 - Chrome Bridge 0.1.5: clicks, hover, taps and drags work in tabs that are not
   being drawn (inactive tab, covered or minimized window). They used to time out
   after 5 s. The extension also stopped reporting tab navigation.

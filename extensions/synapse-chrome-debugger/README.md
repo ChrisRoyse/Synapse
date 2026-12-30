@@ -23,7 +23,13 @@ Use chooser interception for a page that creates its input on demand.
 Chrome answers trusted mouse, touch and drag input only once the page draws a
 frame. A page in an inactive tab, or in a window that is covered or minimized,
 draws none, so clicks used to fail there after 5 s. The bridge now makes that one
-page render while it sends the input. Nothing is activated, moved or focused.
+page render while it sends the input. Nothing is moved or focused, and since 0.1.6
+Chrome's visible tab is not switched either; input to different tabs runs in
+parallel.
+
+Since 0.1.6 key presses (`act` verbs `key` and `press`) work the same way, and the
+page itself must confirm it received them. Input that starts a slow page load is
+reported as delivered; use settle-waiting to wait for the new page.
 
 The extension no longer reports tab navigation to the daemon.
 

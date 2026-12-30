@@ -330,6 +330,8 @@ async fn run() -> anyhow::Result<ExitCode> {
         code = "CAPTURE_DPI_AWARENESS_INITIALIZED",
         "capture dpi awareness initialized"
     );
+    #[cfg(windows)]
+    opt_out_of_power_throttling()?;
     let recovery_file = synapse_action::configure_crash_recovery_file(cli.db.as_deref())
         .context("configure action crash recovery ledger")?;
     let recovery_report = synapse_action::recover_stale_inputs_from_configured_path()
@@ -1526,6 +1528,33 @@ async fn run_stdio(
     };
 
     Ok(code)
+}
+
+/// Windows slows processes without a visible window on battery, which made simple
+/// calls several times slower. Agents wait on this process, so opt out.
+#[cfg(windows)]
+fn opt_out_of_power_throttling() -> anyhow::Result<()> {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+        ProcessPowerThrottling, SetProcessInformation,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    let size = u32::try_from(std::mem::size_of_val(&state))?;
+    // SAFETY: `state` outlives the call and `size` is its exact size.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            std::ptr::from_ref(&state).cast(),
+            size,
+        )
+    }
+    .context("opt out of Windows power throttling")
 }
 
 #[cfg(not(windows))]

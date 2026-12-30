@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-covered-input-v2";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-input-v3";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -926,7 +926,6 @@ const LANE_COMMAND_RESOURCES = Object.freeze({
   activateTab: [LANE_TAB_STRIP],
   closeTab: [LANE_TAB_STRIP],
   pageScreenshot: [LANE_TAB_STRIP],
-  cdpInput: [LANE_TAB_STRIP],
   cookies: [LANE_COOKIE_STORE],
   storageState: [LANE_COOKIE_STORE]
 });
@@ -7607,7 +7606,7 @@ async function handleDomAction(params) {
   }
 
   const createdPopupTabs = await createDomActionPopupTabs(selected, before, actionResult);
-  const after = await waitForTabPageState(selected.tabId, selected.target, waitTimeoutMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
   const afterPageText = await tabPageTextState(selected.tabId, suppressPageText);
   return {
     extension_id: chrome.runtime.id,
@@ -7667,6 +7666,9 @@ async function handleCdpInput(params) {
       autoWaitTimeoutMs,
       suppressPageText
     );
+  }
+  if (action === "press_keys") {
+    return await handleCdpInputKeys(selected, params, before, waitTimeoutMs);
   }
   let point;
   let frameId = 0;
@@ -7783,31 +7785,12 @@ async function handleCdpInput(params) {
     };
   }
 
-  // tap/click/dblclick deliver real trusted Input.* events through
-  // chrome.debugger, which the renderer only processes for the ACTIVE tab
-  // (an inactive tab silently drops mousePressed/mouseReleased; the real mouse
-  // drag lane shares this constraint and activates the same way). Activate the
-  // owned tab in its already-focused Chrome window first; hover does not need
-  // it. This is in-Chrome tab activation, not OS foreground theft
-  // (required_foreground stays false). #1348 headline #1/#2.
-  const needsActivation =
-    action === "tap" || action === "click" || action === "dblclick";
-  const touchActivation = needsActivation
-    ? await activateTabForCdpTouch(selected.tabId, before, action)
-    : {
-        attempted: false,
-        activated: false,
-        before_active: before.active,
-        after_active: before.active,
-        required_foreground: false,
-        readback_backend: "not_required_for_hover"
-      };
   const dispatch = await dispatchCdpInput(selected.tabId, action, point, {
     button: normalizeMouseButton(params.button, "cdpInput"),
     modifiers: normalizeClickModifiers(params.modifiers, "cdpInput"),
     clickCount: normalizeClickCount(params.clicks)
   });
-  const after = await waitForTabPageState(selected.tabId, selected.target, waitTimeoutMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
   const afterPageText = await tabPageTextState(selected.tabId, suppressPageText);
   return {
     extension_id: chrome.runtime.id,
@@ -7828,9 +7811,126 @@ async function handleCdpInput(params) {
     dispatched_events: dispatch.dispatched_events,
     viewport_point: point,
     debugger_protocol_version: dispatch.protocol_version,
-    tab_activation_for_touch: touchActivation,
     ...resolved
   };
+}
+
+// Presses the keys in order, holds, and releases them in reverse. Input goes to
+// whatever has focus inside the page. The proof of delivery is the page itself:
+// a listener added before the press must have seen every key as a trusted
+// keydown, unless the key made the page navigate away.
+async function handleCdpInputKeys(selected, params, before, waitTimeoutMs) {
+  const keys = Array.isArray(params.keys) ? params.keys : [];
+  if (keys.length === 0 || keys.length > 16 || keys.some((key) => !key?.key || !key?.code)) {
+    throw bridgeError(ERROR_CHROME_DOM_ACTION_UNSUPPORTED, "cdpInput press_keys requires 1..=16 keys, each with key and code");
+  }
+  const holdMs = Math.max(1, Math.min(Number(params.holdMs) || 1, 30000));
+  const inFrames = (func) => quarantineGuardedExecuteScript({ target: { tabId: selected.tabId, allFrames: true }, func });
+  await inFrames(() => {
+    const seen = [];
+    const listener = (event) => { if (event.isTrusted) seen.push(event.code); };
+    globalThis.__synapseKeyProbe = { seen, listener };
+    addEventListener("keydown", listener, true);
+  });
+  const dispatched = await dispatchCdpKeys(selected.tabId, keys, holdMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
+  let seen = [];
+  let probesLeft = 0;
+  try {
+    const frames = frameExecutionResults(await inFrames(() => {
+      const probe = globalThis.__synapseKeyProbe;
+      if (!probe) return null;
+      removeEventListener("keydown", probe.listener, true);
+      delete globalThis.__synapseKeyProbe;
+      return probe.seen;
+    })).filter((frame) => Array.isArray(frame.result));
+    probesLeft = frames.length;
+    seen = frames.flatMap((frame) => frame.result);
+  } catch (error) {
+    // The page is being replaced; judged by the navigation check below.
+    console.warn(`Synapse key readback failed for tab ${selected.tabId}: ${errorMessage(error)}`);
+  }
+  const missing = keys.map((key) => key.code).filter((code) => !seen.includes(code));
+  const navigated = after.url !== before.url || after.ready_state !== "complete" || probesLeft === 0;
+  if (missing.length > 0 && !navigated) {
+    throw bridgeError(
+      ERROR_CHROME_DOM_ACTION_POSTCONDITION_FAILED,
+      `cdpInput press_keys was sent, but the page did not receive ${missing.join(", ")}; received=${JSON.stringify(seen)}`
+    );
+  }
+  return {
+    extension_id: chrome.runtime.id,
+    target_id: after.target_id || selected.target.id,
+    tab_id: selected.tabId,
+    action: "press_keys",
+    before_page: before,
+    after_page: after,
+    readback_backend: "page keydown listener",
+    required_foreground: false,
+    method: "Input.dispatchKeyEvent",
+    dispatched_events: dispatched,
+    keys_received_by_page: seen,
+    page_navigated: navigated,
+    target_candidate_count: selected.targetCandidateCount,
+    target_selection_reason: selected.selectionReason
+  };
+}
+
+async function dispatchCdpKeys(tabId, keys, holdMs) {
+  const debuggee = { tabId };
+  const dispatched = [];
+  const held = [];
+  let attached = false;
+  let stopRendering = null;
+  let modifiers = 0;
+  const send = async (type, key) => {
+    const event = {
+      type,
+      modifiers,
+      key: key.key,
+      code: key.code,
+      windowsVirtualKeyCode: key.vk,
+      nativeVirtualKeyCode: key.vk
+    };
+    if (type === "keyDown") {
+      event.text = key.text;
+      event.unmodifiedText = key.unmodifiedText || key.text;
+    }
+    if (key.location) event.location = key.location;
+    await sendDebuggerCommand(debuggee, "Input.dispatchKeyEvent", event);
+    dispatched.push(`${type}(${key.code})`);
+  };
+  try {
+    attached = (await attachDebuggerForCommand(tabId, "1.3")).shouldDetach;
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
+    try {
+      for (const key of keys) {
+        modifiers |= Number(key.modifierBit) || 0;
+        held.push(key);
+        await send(key.text ? "keyDown" : "rawKeyDown", key);
+      }
+      await sleep(holdMs);
+    } finally {
+      for (const key of held.reverse()) {
+        modifiers &= ~(Number(key.modifierBit) || 0);
+        await send("keyUp", key);
+      }
+    }
+    return dispatched;
+  } catch (error) {
+    throw bridgeError(ERROR_ATTACH_FAILED, `chrome.debugger press_keys failed for tab ${tabId}: ${errorMessage(error)}`);
+  } finally {
+    if (stopRendering && !attached) {
+      await stopRendering();
+    }
+    if (attached) {
+      try {
+        await chrome.debugger.detach(debuggee);
+      } catch (error) {
+        console.warn(`Synapse chrome.debugger detach failed for key input tab ${tabId}: ${errorMessage(error)}`);
+      }
+    }
+  }
 }
 
 async function handleCdpInputText(
@@ -7851,14 +7951,13 @@ async function handleCdpInputText(
       "cdpInput type_text requires non-empty text; use set_text with an explicit editable target to clear or replace text"
     );
   }
-  const tabActivation = await activateTabForCdpTouch(selected.tabId, before, action);
   const prepared = await cdpTextInputTargetScript(selected, action, params, {
     operation: "prepare",
     autoWait,
     autoWaitTimeoutMs
   });
   const dispatch = await dispatchCdpTextInput(selected.tabId, action, text);
-  const after = await waitForTabPageState(selected.tabId, selected.target, waitTimeoutMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
   const afterPageText = await tabPageTextState(selected.tabId, suppressPageText);
   const readback = await cdpTextInputTargetScript(selected, action, params, {
     operation: "read",
@@ -7892,7 +7991,6 @@ async function handleCdpInputText(
     method: dispatch.method,
     dispatched_events: dispatch.dispatched_events,
     debugger_protocol_version: dispatch.protocol_version,
-    tab_activation_for_input: tabActivation,
     viewport_point: prepared.action_point || null,
     resolved_by: readback.resolved_by || prepared.resolved_by,
     match_count: readback.match_count ?? prepared.match_count,
@@ -8532,8 +8630,10 @@ async function dispatchCdpTextInput(tabId, action, text) {
   const debuggee = { tabId };
   const protocolVersion = "1.3";
   let attached = false;
+  let stopRendering = null;
   try {
     attached = (await attachDebuggerForCommand(tabId, protocolVersion)).shouldDetach;
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
     if (action === "set_text" && text.length === 0) {
       await sendDebuggerCommand(debuggee, "Input.dispatchKeyEvent", {
         type: "rawKeyDown",
@@ -8568,6 +8668,9 @@ async function dispatchCdpTextInput(tabId, action, text) {
       `chrome.debugger ${action} text dispatch failed for tab ${tabId}: ${errorMessage(error)}`
     );
   } finally {
+    if (stopRendering && !attached) {
+      await stopRendering();
+    }
     if (attached) {
       try {
         await chrome.debugger.detach(debuggee);
@@ -9003,6 +9106,7 @@ function normalizeCdpInputAction(value) {
     action === "dblclick" ||
     action === "set_text" ||
     action === "type_text" ||
+    action === "press_keys" ||
     action === "drag" ||
     action === "html5_drag" ||
     action === "html5_real_drag"
@@ -9011,7 +9115,7 @@ function normalizeCdpInputAction(value) {
   }
   throw bridgeError(
     ERROR_CHROME_DOM_ACTION_UNSUPPORTED,
-    `cdpInput action must be hover, tap, click, dblclick, set_text, type_text, drag, html5_drag, or html5_real_drag; got ${JSON.stringify(value)}`
+    `cdpInput action must be hover, tap, click, dblclick, set_text, type_text, press_keys, drag, html5_drag, or html5_real_drag; got ${JSON.stringify(value)}`
   );
 }
 
@@ -12304,24 +12408,12 @@ async function handleCdpInputDrag(selected, action, params, before, beforePageTe
   );
   const steps = normalizeCdpInputDragSteps(params.dragSteps);
   const durationMs = normalizeCdpInputDragDuration(params.dragDurationMs);
-  let dragActivation = {
-    attempted: false,
-    activated: false,
-    before_active: before.active,
-    after_active: before.active,
-    required_foreground: false,
-    readback_backend: "not_required_for_html5_drag"
-  };
   let dispatch;
   if (action === "drag") {
-    // Real trusted mouse drag: chrome.debugger Input.* only dispatches to the
-    // ACTIVE tab, so activate the owned tab in its already-focused Chrome
-    // window first (in-Chrome activation, required_foreground=false), then
-    // dispatch the real Input.dispatchMouseEvent press/move/release. NO
+    // Real trusted mouse drag: Input.dispatchMouseEvent press/move/release. NO
     // synthetic fallback (#1355): a guarded pointer-DnD target must see
     // isTrusted=true, or the verb fails loud — never a synthetic no-op that
     // looks like success.
-    dragActivation = await activateTabForCdpTouch(selected.tabId, before, "drag");
     const realDrag = await dispatchCdpInputMouseDrag(
       selected.tabId,
       source.point,
@@ -12331,19 +12423,16 @@ async function handleCdpInputDrag(selected, action, params, before, beforePageTe
     );
     dispatch = { ...realDrag, backend: "chrome.debugger.Input" };
   } else if (action === "html5_real_drag") {
-    // Real, TRUSTED HTML5 drop via CDP Input.dispatchDragEvent (#1356). Chrome
-    // only delivers Input.* to the active tab, so activate first (in-Chrome,
-    // required_foreground=false), then dispatch dragEnter/dragOver/drop on the
-    // target point with a DragData built from data_mime_type/data_text. Unlike
+    // Real, TRUSTED HTML5 drop via CDP Input.dispatchDragEvent (#1356):
+    // dragEnter/dragOver/drop on the target point with a DragData built from data_mime_type/data_text. Unlike
     // the synthetic html5_drag lane these DragEvents are isTrusted=true and
     // carry a real DataTransfer, so native drop zones that gate on trust fire.
-    dragActivation = await activateTabForCdpTouch(selected.tabId, before, "html5_real_drag");
     const realDrop = await dispatchRealHtml5Drop(selected.tabId, target.point, params);
     dispatch = { ...realDrop, backend: "chrome.debugger.Input.dispatchDragEvent" };
   } else {
     dispatch = await dispatchHtml5DragDrop(selected.tabId, sourceSelector, targetSelector, params);
   }
-  const after = await waitForTabPageState(selected.tabId, selected.target, waitTimeoutMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
   const afterPageText = await tabPageTextState(selected.tabId, suppressPageText);
   return {
     extension_id: chrome.runtime.id,
@@ -12357,7 +12446,6 @@ async function handleCdpInputDrag(selected, action, params, before, beforePageTe
     after_page_text: afterPageText,
     readback_backend: dispatch.backend || (action === "drag" ? "chrome.debugger.Input" : "chrome.scripting.executeScript(DragEvent+DataTransfer)"),
     required_foreground: false,
-    tab_activation_for_touch: dragActivation,
     source_selector: sourceSelector,
     target_selector: targetSelector,
     source_frame_id: source.frame_id,
@@ -12826,54 +12914,6 @@ async function dispatchHtml5DragDrop(tabId, sourceSelector, targetSelector, para
     protocol_version: null,
     html5_readback: result
   };
-}
-
-async function activateTabForCdpTouch(tabId, beforeState, action = "tap") {
-  const beforeActive = Boolean(beforeState?.active);
-  if (beforeActive) {
-    return {
-      attempted: true,
-      activated: false,
-      before_active: true,
-      after_active: true,
-      required_foreground: false,
-      readback_backend: "chrome.tabs.get"
-    };
-  }
-  if (!chrome.tabs || typeof chrome.tabs.update !== "function") {
-    throw bridgeError(
-      ERROR_ATTACH_FAILED,
-      `cdpInput ${action} requires activating the target tab before Input.* dispatch, but chrome.tabs.update is unavailable`
-    );
-  }
-  try {
-    await quarantineGuardedTabsUpdate(tabId, { active: true });
-  } catch (error) {
-    throw bridgeError(
-      ERROR_ATTACH_FAILED,
-      `cdpInput ${action} could not activate tab ${tabId} before Input.* dispatch: ${errorMessage(error)}`
-    );
-  }
-  const started = Date.now();
-  let after = null;
-  while (Date.now() - started <= 2000) {
-    after = await tabPageState(tabId, null);
-    if (after.active) {
-      return {
-        attempted: true,
-        activated: true,
-        before_active: false,
-        after_active: true,
-        required_foreground: false,
-        readback_backend: "chrome.tabs.update(active=true)+chrome.tabs.get"
-      };
-    }
-    await sleep(50);
-  }
-  throw bridgeError(
-    ERROR_EXTENSION_TIMEOUT,
-    `cdpInput ${action} activated tab ${tabId} but active readback did not settle within 2000ms; after_active=${Boolean(after?.active)}`
-  );
 }
 
 async function sendDebuggerCommand(debuggee, method, params, timeoutMs = DEBUGGER_COMMAND_TIMEOUT_MS) {
@@ -15053,7 +15093,7 @@ async function handleCoordinateClick(params) {
     );
   }
 
-  const after = await waitForTabPageState(selected.tabId, selected.target, waitTimeoutMs);
+  const after = await tabPageStateAfterInput(selected.tabId, selected.target, waitTimeoutMs);
   const afterPageText = await tabPageTextState(selected.tabId, suppressPageText);
   const activeElement = await tabActiveElementState(selected.tabId);
   return {
@@ -15517,6 +15557,18 @@ async function waitForTargetAbsent(targetId, waitTimeoutMs) {
     ERROR_EXTENSION_TIMEOUT,
     `chrome.tabs.query still contains closed target ${JSON.stringify(targetId)} after ${waitTimeoutMs} ms; lastTabTargetCount=${pages.length}`
   );
+}
+
+// The input was already delivered, so a page that is still loading (the click may
+// have started a slow navigation) is reported as it is, not as a failed input.
+async function tabPageStateAfterInput(tabId, fallbackTarget, waitTimeoutMs) {
+  const deadline = Date.now() + waitTimeoutMs;
+  let state = await tabPageState(tabId, fallbackTarget);
+  while (state.ready_state !== "complete" && Date.now() < deadline) {
+    await sleep(50);
+    state = await tabPageState(tabId, fallbackTarget);
+  }
+  return state;
 }
 
 async function waitForTabPageState(tabId, fallbackTarget, waitTimeoutMs, expectation = null) {
