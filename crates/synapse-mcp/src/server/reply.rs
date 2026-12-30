@@ -152,6 +152,7 @@ pub(super) fn compact(
 /// Fields that say how a result was obtained, repeat the request, or repeat a sibling.
 const NOISE: &[&str] = &[
     "activation_event",
+    "after_signature",
     "args_original_count",
     "attached_frame_target_count",
     "auto_wait",
@@ -159,6 +160,7 @@ const NOISE: &[&str] = &[
     "auto_wait_readback",
     "backend_tier_used",
     "backend_used",
+    "before_signature",
     "capture_backend",
     "cf_name",
     "chrome_window_candidate_count",
@@ -172,6 +174,7 @@ const NOISE: &[&str] = &[
     "detail_hint",
     "dispatched_events",
     "document_id",
+    "double_click_window_ms",
     "endpoint",
     "events_dispatched",
     "extension_id",
@@ -180,6 +183,7 @@ const NOISE: &[&str] = &[
     "frame_document_id",
     "frame_result_count",
     "host_id",
+    "inter_click_delay_ms",
     "is_dwm_composed",
     "key_hex",
     "keys_pressed",
@@ -189,6 +193,7 @@ const NOISE: &[&str] = &[
     "omitted_sections",
     "operation",
     "policy_row_key_hex",
+    "press_hold_ms",
     "process_path",
     "profile_independent_of_grants_note",
     "readback_backend",
@@ -205,8 +210,10 @@ const NOISE: &[&str] = &[
     "target_key",
     "target_selection_reason",
     "this_session_id",
+    "tier_attempts",
     "transport",
     "used_human_os_foreground_window",
+    "used_invoke_pattern",
     "value_len_bytes",
     "viewport_point",
 ];
@@ -1097,7 +1104,7 @@ impl Reply<'_> {
         }
         let mut out = format!("{verb} ok");
         if let Some(state) =
-            text(action, "delivery_state").filter(|state| *state != "delivered_and_verified")
+            text(action, "delivery_state").filter(|state| !state.ends_with("verified"))
         {
             let _ = write!(out, " ({state})");
         }
@@ -1136,9 +1143,20 @@ impl Reply<'_> {
             element("after_page_text"),
             opened,
         ));
+        let check = element("postcondition");
+        match check.and_then(|check| check.get("observed_delta")?.as_bool()) {
+            Some(true) => out.push_str("\nthe window changed"),
+            Some(false) => out.push_str("\nno visible change"),
+            None => {
+                if let Some(detail) = check.and_then(|check| text(check, "detail")) {
+                    let _ = write!(out, "\n{detail}");
+                }
+            }
+        }
         let rest = self.rest(
             result,
             &[
+                "postcondition",
                 "action",
                 "after_element",
                 "after_page",
