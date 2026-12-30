@@ -12,6 +12,9 @@
 
 ## Unreleased
 
+- The daemon no longer freezes when the laptop runs on battery. Its scheduled task
+  used Windows' default priority, which Windows starves on battery (no answer for
+  10-30 s at a time); setup now registers it at normal priority.
 - Chrome Bridge 0.1.5: clicks, hover, taps and drags work in tabs that are not
   being drawn (inactive tab, covered or minimized window). They used to time out
   after 5 s. The extension also stopped reporting tab navigation.
