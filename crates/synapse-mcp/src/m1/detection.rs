@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use std::time::Instant;
+use std::{sync::PoisonError, time::Instant};
 use synapse_core::{
     DetectedEntity, Detection, PerceptionMode, ProfileDetection, Rect, SensorStatus, entity_id,
     error_codes,
@@ -9,7 +9,7 @@ use synapse_models::{
     default_detection_model_descriptor, detection_model_not_loaded, registered_model,
 };
 
-use crate::m1::M1State;
+use crate::m1::PerceptionContext;
 
 const DEFAULT_DETECTION_CONFIDENCE_THRESHOLD: f32 = 0.5;
 const DEFAULT_DETECTION_MAX_DETECTIONS: u32 = 32;
@@ -121,11 +121,11 @@ pub fn default_detection_config() -> DetectionRuntimeConfig {
     DetectionRuntimeConfig::default()
 }
 
-pub fn populate_detection_from_state(
-    state: &mut M1State,
+pub fn populate_detection(
+    context: &PerceptionContext,
     input: &mut synapse_perception::ObservationInput,
 ) {
-    let mode = input.mode_override.unwrap_or(state.perception_mode);
+    let mode = input.mode_override.unwrap_or(context.perception_mode);
     if !matches!(mode, PerceptionMode::PixelOnly | PerceptionMode::Hybrid) {
         input.detection_status = SensorStatus::Disabled;
         return;
@@ -136,19 +136,19 @@ pub fn populate_detection_from_state(
         };
         return;
     }
-    if !valid_detection_config(&state.detection_config) {
+    if !valid_detection_config(&context.detection_config) {
         input.detection_status = SensorStatus::DegradedSensorFailed {
             reason_code: error_codes::DETECTION_MODEL_INFER_FAILED.to_owned(),
         };
         tracing::warn!(
             code = "M1_DETECTION_CONFIG_INVALID",
-            confidence_threshold = state.detection_config.confidence_threshold,
-            max_detections = state.detection_config.max_detections,
+            confidence_threshold = context.detection_config.confidence_threshold,
+            max_detections = context.detection_config.max_detections,
             "detection configuration is invalid"
         );
         return;
     }
-    if state.detection_config.max_detections == 0 {
+    if context.detection_config.max_detections == 0 {
         input.detection_status = SensorStatus::Healthy;
         return;
     }
@@ -184,20 +184,23 @@ pub fn populate_detection_from_state(
         }
     };
 
+    let mut runtime = context
+        .detection_runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let frame = DetectionFrame {
-        frame_seq: state.detection_runtime.next_frame_seq(),
+        frame_seq: runtime.next_frame_seq(),
         width: captured.width,
         height: captured.height,
         rgb,
     };
     let opts = DetectOpts {
-        confidence_threshold: threshold_percent(state.detection_config.confidence_threshold),
-        max_detections: usize::try_from(state.detection_config.max_detections)
+        confidence_threshold: threshold_percent(context.detection_config.confidence_threshold),
+        max_detections: usize::try_from(context.detection_config.max_detections)
             .unwrap_or(usize::MAX),
     };
-    let batch = match state
-        .detection_runtime
-        .load_model(state.detection_config.model_id.as_deref())
+    let batch = match runtime
+        .load_model(context.detection_config.model_id.as_deref())
         .and_then(|model| model.infer(frame, opts))
     {
         Ok(batch) => batch,
@@ -207,19 +210,17 @@ pub fn populate_detection_from_state(
             };
             tracing::warn!(
                 code = "M1_DETECTION_INFERENCE_FAILED",
-                model_id = ?state.detection_config.model_id,
+                model_id = ?context.detection_config.model_id,
                 error = %error,
                 "detection inference failed"
             );
             return;
         }
     };
-    let detections = filter_classes(batch.items, &state.detection_config.classes_of_interest);
-    let entities =
-        state
-            .detection_runtime
-            .tracker
-            .update(detections, batch.inferred_at, captured.region);
+    let detections = filter_classes(batch.items, &context.detection_config.classes_of_interest);
+    let entities = runtime
+        .tracker
+        .update(detections, batch.inferred_at, captured.region);
     input.entities.extend(entities);
     input.detection_status = SensorStatus::Healthy;
     input.sensor_latency_ms.insert(

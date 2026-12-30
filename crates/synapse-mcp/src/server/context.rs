@@ -53,6 +53,11 @@ impl SynapseService {
         })
     }
 
+    /// What a window read needs from the shared state, without keeping it locked.
+    pub(super) fn perception_context(&self) -> Result<crate::m1::PerceptionContext, ErrorData> {
+        Ok(self.m1_state()?.perception_context())
+    }
+
     pub(super) fn instructions(&self) -> &'static str {
         let recording_enabled = self
             .m2_state
@@ -896,18 +901,17 @@ struct M1AimTrackTargetSource {
 
 impl AimTrackTargetSource for M1AimTrackTargetSource {
     fn snapshot(&self) -> AimTrackTargetSnapshot {
-        let input = {
-            let state = match self.m1_state.lock() {
-                Ok(state) => state,
+        let context = {
+            match self.m1_state.lock() {
+                Ok(state) => state.perception_context(),
                 Err(_error) => {
                     return target_source_error_snapshot(
                         "M1 service state lock poisoned while resolving aim_track target",
                     );
                 }
-            };
-            crate::m1::current_input(&state, AIM_TRACK_TARGET_SOURCE_DEPTH)
+            }
         };
-        match input {
+        match crate::m1::current_input(&context, AIM_TRACK_TARGET_SOURCE_DEPTH) {
             Ok(input) => AimTrackTargetSnapshot {
                 entities: input.entities,
                 elements: resolved_elements_from_input(&input.focused, &input.elements),

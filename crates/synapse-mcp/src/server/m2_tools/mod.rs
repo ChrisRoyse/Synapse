@@ -922,10 +922,11 @@ impl SynapseService {
         resolution_phase: &'static str,
     ) -> Result<ElementId, ErrorData> {
         let find_params = set_field_text_locator_find_params(locator, window_hwnd);
-        let input = {
-            let mut state = self.m1_state()?;
-            crate::m1::build_find_input(&mut state, &find_params, Some(window_hwnd))?
-        };
+        let input = crate::m1::build_find_input(
+            &self.perception_context()?,
+            &find_params,
+            Some(window_hwnd),
+        )?;
         let response = crate::m1::match_find_input(&input, &find_params);
         let results = response
             .results
@@ -3113,10 +3114,7 @@ impl SynapseService {
         require_browser_url: bool,
         session_id: Option<&str>,
     ) -> Result<ActTypeTextReadback, ErrorData> {
-        let mut input = {
-            let state = self.m1_state()?;
-            crate::m1::current_input(&state, 6)?
-        };
+        let mut input = crate::m1::current_input(&self.perception_context()?, 6)?;
         crate::m1::enrich_input_with_cdp(&mut input, 6, max_elements).await;
         crate::m1::enrich_input_with_browser_ocr(&mut input, max_elements);
         let bridge_target = self
@@ -3590,10 +3588,10 @@ impl SynapseService {
         target_window_hwnd: Option<i64>,
     ) -> Result<ClickDeltaSignature, ErrorData> {
         let mut input = {
-            let state = self.m1_state()?;
+            let context = self.perception_context()?;
             if let Some(hwnd) = target_window_hwnd {
                 crate::m1::observe_input(
-                    &state,
+                    &context,
                     &crate::m1::ObserveParams {
                         depth: Some(6),
                         max_elements: Some(max_elements),
@@ -3603,7 +3601,7 @@ impl SynapseService {
                     None,
                 )?
             } else {
-                crate::m1::current_input(&state, 6)?
+                crate::m1::current_input(&context, 6)?
             }
         };
         crate::m1::enrich_input_with_cdp(&mut input, 6, max_elements).await;

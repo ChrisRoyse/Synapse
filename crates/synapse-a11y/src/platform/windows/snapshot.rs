@@ -30,8 +30,8 @@ use crate::{A11yError, A11yResult, ElementSearchScope};
 
 use super::common::{
     TreeView, cached_hwnd, cached_patterns, cached_rect, cached_role,
-    cached_runtime_id_hex_or_fallback, cached_value, create_cache_request, map_uia_error,
-    non_empty, pattern_property, with_automation, with_automation_operation,
+    cached_runtime_id_hex_or_fallback, cached_value, create_cache_request, element_window,
+    map_uia_error, non_empty, pattern_property, with_automation, with_automation_operation,
 };
 
 static SNAPSHOT_CACHE: Mutex<Option<SnapshotCache>> = Mutex::new(None);
@@ -85,6 +85,7 @@ pub fn snapshot_window_from_hwnd(hwnd: i64, depth: u32) -> A11yResult<Accessible
     let hwnd = native_hwnd_value(hwnd)?;
     with_automation_operation(
         format!("snapshot_window_from_hwnd hwnd=0x{hwnd:x} depth={depth}"),
+        Some(hwnd),
         SNAPSHOT_WORKER_REPLY_TIMEOUT,
         move |automation| {
             let root = automation
@@ -99,6 +100,7 @@ pub fn snapshot_element(id: &ElementId, depth: u32) -> A11yResult<AccessibleSubt
     let id = id.clone();
     with_automation_operation(
         format!("snapshot_element element_id={id} depth={depth}"),
+        element_window(&id),
         SNAPSHOT_WORKER_REPLY_TIMEOUT,
         move |automation| {
             let root = super::resolve::re_resolve_on_worker(automation, &id)?;
@@ -203,6 +205,7 @@ pub fn focused_element_node_in_window(hwnd: i64) -> A11yResult<Option<Accessible
             "focused_element_node_in_window target=0x{:x} focus=0x{focus_raw:x}",
             target.0 as isize
         ),
+        Some(target.0 as isize),
         SNAPSHOT_WORKER_REPLY_TIMEOUT,
         move |automation| {
             let cache = create_cache_request(automation, 0, ElementMode::Full, TreeView::Control)?;
@@ -256,6 +259,7 @@ pub fn find_by_name_and_pattern_in_window(
         format!(
             "find_by_name_and_pattern_in_window hwnd=0x{hwnd:x} scope={scope:?} pattern={pattern:?}"
         ),
+        Some(hwnd),
         SNAPSHOT_WORKER_REPLY_TIMEOUT,
         move |automation| {
             let root = automation
@@ -279,6 +283,7 @@ pub fn chromium_renderer_accessibility_nodes_from_window(
         format!(
             "chromium_renderer_accessibility_nodes_from_window hwnd=0x{hwnd:x} depth={depth} max_nodes={max_nodes}"
         ),
+        Some(hwnd),
         SNAPSHOT_WORKER_REPLY_TIMEOUT,
         move |automation| {
             let root = automation

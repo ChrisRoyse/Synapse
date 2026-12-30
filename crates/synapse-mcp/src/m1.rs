@@ -19,7 +19,7 @@ use synapse_core::{
 };
 use synapse_perception::{ObservationInput, ObserveInclude, parse_perception_mode};
 
-pub use detection::populate_detection_from_state;
+pub use detection::populate_detection;
 use detection::{DetectionRuntime, DetectionRuntimeConfig, default_detection_config};
 #[cfg(windows)]
 pub use ocr::ocr_result_from_web_bitmap;
@@ -51,7 +51,8 @@ pub struct M1State {
     pub perception_mode: PerceptionMode,
     pub manual_perception_mode: Option<PerceptionMode>,
     pub detection_config: DetectionRuntimeConfig,
-    pub detection_runtime: DetectionRuntime,
+    /// Behind its own lock: only agents that use object detection share it.
+    pub detection_runtime: Arc<Mutex<DetectionRuntime>>,
     pub synthetic: Option<ObservationInput>,
     pub force_no_perception: bool,
     pub force_observe_internal: bool,
@@ -64,7 +65,35 @@ pub struct M1State {
     pub fs_recent_tracker: FsRecentTracker,
 }
 
+/// What one window read needs from [`M1State`], copied out so that no agent holds the
+/// shared state while Windows, or a slow window, answers (#2282).
+#[derive(Clone, Debug)]
+pub struct PerceptionContext {
+    pub perception_mode: PerceptionMode,
+    active_capture_config: ObservationCaptureConfig,
+    capture_runtime: CaptureRuntimeReadback,
+    detection_config: DetectionRuntimeConfig,
+    detection_runtime: Arc<Mutex<DetectionRuntime>>,
+    synthetic: Option<ObservationInput>,
+    force_no_perception: bool,
+    force_observe_internal: bool,
+}
+
 impl M1State {
+    #[must_use]
+    pub fn perception_context(&self) -> PerceptionContext {
+        PerceptionContext {
+            perception_mode: self.perception_mode,
+            active_capture_config: self.active_capture_config.clone(),
+            capture_runtime: self.capture_runtime_readback(),
+            detection_config: self.detection_config.clone(),
+            detection_runtime: Arc::clone(&self.detection_runtime),
+            synthetic: self.synthetic.clone(),
+            force_no_perception: self.force_no_perception,
+            force_observe_internal: self.force_observe_internal,
+        }
+    }
+
     #[must_use]
     pub fn from_env() -> Self {
         let synthetic = match std::env::var("SYNAPSE_MCP_SYNTHETIC_FIXTURE") {
@@ -85,7 +114,7 @@ impl M1State {
             perception_mode: PerceptionMode::Auto,
             manual_perception_mode: None,
             detection_config: default_detection_config(),
-            detection_runtime: DetectionRuntime::default(),
+            detection_runtime: Arc::default(),
             synthetic,
             force_no_perception,
             force_observe_internal,
@@ -3597,31 +3626,34 @@ pub fn observe_gather_depth(params: &ObserveParams) -> u32 {
     params.depth.unwrap_or(default_depth).min(6)
 }
 
-pub fn current_input(state: &M1State, depth: u32) -> Result<ObservationInput, ErrorData> {
-    if state.force_observe_internal {
+pub fn current_input(
+    context: &PerceptionContext,
+    depth: u32,
+) -> Result<ObservationInput, ErrorData> {
+    if context.force_observe_internal {
         return Err(mcp_error(
             error_codes::OBSERVE_INTERNAL,
             "forced observe internal error",
         ));
     }
-    if state.force_no_perception {
+    if context.force_no_perception {
         return Err(mcp_error(
             error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
             "no perception source is available",
         ));
     }
-    if let Some(input) = &state.synthetic {
+    if let Some(input) = &context.synthetic {
         let mut input = input_limited_to_depth(input.clone(), depth);
-        if state.perception_mode != PerceptionMode::Auto {
-            input.mode_override = Some(state.perception_mode);
+        if context.perception_mode != PerceptionMode::Auto {
+            input.mode_override = Some(context.perception_mode);
         }
-        input.capture_config = Some(state.active_capture_config.clone());
-        input.capture_runtime = Some(state.capture_runtime_readback());
+        input.capture_config = Some(context.active_capture_config.clone());
+        input.capture_runtime = Some(context.capture_runtime.clone());
         return Ok(input);
     }
-    let mut input = platform_input(depth, state.perception_mode)?;
-    input.capture_config = Some(state.active_capture_config.clone());
-    input.capture_runtime = Some(state.capture_runtime_readback());
+    let mut input = platform_input(depth, context.perception_mode)?;
+    input.capture_config = Some(context.active_capture_config.clone());
+    input.capture_runtime = Some(context.capture_runtime.clone());
     Ok(input)
 }
 
@@ -3634,7 +3666,7 @@ pub fn current_input(state: &M1State, depth: u32) -> Result<ObservationInput, Er
 /// that the window/foreground perception path refuses to downgrade (#1508). The
 /// caller populates the requested global slots (fs recent, clipboard, audio)
 /// onto the returned input.
-pub fn global_only_input(state: &M1State) -> ObservationInput {
+pub fn global_only_input(context: &PerceptionContext) -> ObservationInput {
     // An honest "no window was observed" foreground: hwnd 0, empty process and
     // title. A global-only observe deliberately reads no window, so the
     // foreground carries no borrowed/foreground identity.
@@ -3658,32 +3690,32 @@ pub fn global_only_input(state: &M1State) -> ObservationInput {
         is_dwm_composed: false,
     };
     let mut input = ObservationInput::new(foreground);
-    input.capture_config = Some(state.active_capture_config.clone());
-    input.capture_runtime = Some(state.capture_runtime_readback());
-    if state.perception_mode != PerceptionMode::Auto {
-        input.mode_override = Some(state.perception_mode);
+    input.capture_config = Some(context.active_capture_config.clone());
+    input.capture_runtime = Some(context.capture_runtime.clone());
+    if context.perception_mode != PerceptionMode::Auto {
+        input.mode_override = Some(context.perception_mode);
     }
     input
 }
 
 pub fn observe_input(
-    state: &M1State,
+    context: &PerceptionContext,
     params: &ObserveParams,
     target_hwnd: Option<i64>,
 ) -> Result<ObservationInput, ErrorData> {
     let depth = observe_gather_depth(params);
     if let Some(element_id) = &params.subtree_root {
-        return element_input_from_id(element_id, depth, state.perception_mode);
+        return element_input_from_id(element_id, depth, context.perception_mode);
     }
     // Precedence: explicit per-call window_hwnd > session active target >
     // foreground. The target path snapshots the window without foregrounding it.
     if let Some(hwnd) = params.window_hwnd.or(target_hwnd) {
-        let mut input = window_input_from_hwnd(hwnd, depth, state.perception_mode)?;
-        input.capture_config = Some(state.active_capture_config.clone());
-        input.capture_runtime = Some(state.capture_runtime_readback());
+        let mut input = window_input_from_hwnd(hwnd, depth, context.perception_mode)?;
+        input.capture_config = Some(context.active_capture_config.clone());
+        input.capture_runtime = Some(context.capture_runtime.clone());
         return Ok(input);
     }
-    current_input(state, depth)
+    current_input(context, depth)
 }
 
 /// Attaches CDP (when reachable) and folds the page's DOM/accessibility tree
@@ -4605,20 +4637,20 @@ const FIND_CDP_MAX_NODES: usize = 300;
 /// window), including detection entities. Split from matching so the async `find`
 /// handler can fold in CDP web nodes (#685) before matching.
 pub fn build_find_input(
-    state: &mut M1State,
+    context: &PerceptionContext,
     params: &FindParams,
     target_hwnd: Option<i64>,
 ) -> Result<ObservationInput, ErrorData> {
     // Precedence matches observe: explicit window_hwnd > session target > foreground.
     let mut input = if let Some(hwnd) = params.window_hwnd.or(target_hwnd) {
-        let mut input = window_input_from_hwnd(hwnd, FIND_SNAPSHOT_DEPTH, state.perception_mode)?;
-        input.capture_config = Some(state.active_capture_config.clone());
-        input.capture_runtime = Some(state.capture_runtime_readback());
+        let mut input = window_input_from_hwnd(hwnd, FIND_SNAPSHOT_DEPTH, context.perception_mode)?;
+        input.capture_config = Some(context.active_capture_config.clone());
+        input.capture_runtime = Some(context.capture_runtime.clone());
         input
     } else {
-        current_input(state, FIND_SNAPSHOT_DEPTH)?
+        current_input(context, FIND_SNAPSHOT_DEPTH)?
     };
-    populate_detection_from_state(state, &mut input);
+    populate_detection(context, &mut input);
     Ok(input)
 }
 

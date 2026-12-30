@@ -33,10 +33,9 @@ use super::{
     SetPerceptionModeParams, SetPerceptionModeResponse, SetTargetParam, SetTargetParams,
     SynapseService, TargetResponse, TargetWire, WindowListEntry, WindowListParams,
     WindowListResponse, empty_input_schema, mcp_error, observe_include, observe_input,
-    populate_audio_summary, populate_clipboard_summary, populate_detection_from_state,
-    populate_fs_recent, read_text_request_uncached, resolve_read_text_request,
-    set_capture_target_in_state, set_perception_mode_in_state, set_target_input_schema, tool,
-    tool_router,
+    populate_audio_summary, populate_clipboard_summary, populate_detection, populate_fs_recent,
+    read_text_request_uncached, resolve_read_text_request, set_capture_target_in_state,
+    set_perception_mode_in_state, set_target_input_schema, tool, tool_router,
 };
 use crate::m1::{
     BrowserEvaluateOutput, BrowserEvaluateOutputFormat, BrowserTabsActivationVisualReadback,
@@ -424,11 +423,10 @@ impl SynapseService {
         } else {
             target_cdp_id(&target)
         };
-        // Scope the (non-Send) state guard so it is released before any await.
+        let context = self.perception_context()?;
         let mut input = {
-            let state = self.m1_state()?;
             let mut input = if needs_window {
-                match observe_input(&state, &params.0, target_hwnd) {
+                match observe_input(&context, &params.0, target_hwnd) {
                     Ok(input) => input,
                     Err(error) if params.0.subtree_root.is_none() => {
                         let Some(hwnd) = target_hwnd else {
@@ -441,17 +439,17 @@ impl SynapseService {
                             session_id,
                             hwnd,
                             crate::m1::observe_gather_depth(&params.0),
-                            state.perception_mode,
+                            context.perception_mode,
                             error,
                         )?
                     }
                     Err(error) => return Err(error),
                 }
             } else {
-                crate::m1::global_only_input(&state)
+                crate::m1::global_only_input(&context)
             };
             if include.fs && input.fs_recent.is_empty() {
-                populate_fs_recent(&mut input, &state.fs_recent_tracker);
+                populate_fs_recent(&mut input, &self.m1_state()?.fs_recent_tracker);
             }
             input
         };
@@ -492,10 +490,8 @@ impl SynapseService {
             populate_clipboard_summary(&mut input);
         }
         self.resolve_input_profile_and_hud(&mut input, include.hud);
-        {
-            let mut state = self.m1_state()?;
-            populate_detection_from_state(&mut state, &mut input);
-        }
+        // Read again: resolving the profile may have changed the detection settings.
+        populate_detection(&self.perception_context()?, &mut input);
         let mut observation = ObservationAssembler::new()
             .assemble(include, input)
             .map_err(|err| mcp_error(err.code(), err.to_string()))?;
@@ -541,8 +537,8 @@ impl SynapseService {
             target_cdp_id(&target)
         };
         let mut input = {
-            let mut state = self.m1_state()?;
-            match super::build_find_input(&mut state, &params.0, target_hwnd) {
+            let context = self.perception_context()?;
+            match super::build_find_input(&context, &params.0, target_hwnd) {
                 Ok(input) => input,
                 Err(error) => {
                     let Some(hwnd) = target_hwnd else {
@@ -554,10 +550,10 @@ impl SynapseService {
                     let mut input = self.hidden_desktop_find_input(
                         session_id,
                         hwnd,
-                        state.perception_mode,
+                        context.perception_mode,
                         error,
                     )?;
-                    populate_detection_from_state(&mut state, &mut input);
+                    populate_detection(&context, &mut input);
                     input
                 }
             }
@@ -618,11 +614,9 @@ impl SynapseService {
         target_hwnd: Option<i64>,
         mcp_session_id: Option<&str>,
     ) -> Result<Json<synapse_core::OcrResult>, ErrorData> {
-        let normal_result = ({
-            let state = self.m1_state()?;
-            resolve_read_text_request(&state, &params.0, target_hwnd)
-        })
-        .and_then(|request| self.read_text_request_with_cache(request));
+        let normal_result =
+            resolve_read_text_request(&self.perception_context()?, &params.0, target_hwnd)
+                .and_then(|request| self.read_text_request_with_cache(request));
         match normal_result {
             Ok(mut result) => {
                 // #1557 fail-closed gate, applied to the final (post-cache)
@@ -5600,6 +5594,22 @@ impl SynapseService {
         let now = unix_ms_now();
         let persisted_owner_registry_read =
             self.session_registry_read_optional(&persisted.owner_session_id)?;
+        // A tab left by an ended or idle session may be taken over by any agent, as on
+        // every other tab route (#2276). Right after a restart an unlisted owner may
+        // still be about to reconnect, so it keeps its tab for the idle period.
+        let absence_is_known = persisted_owner_registry_read.is_some()
+            || self.started_at.elapsed().as_millis() >= u128::from(CDP_TARGET_IDLE_LOCK_RELEASE_MS);
+        if absence_is_known && self.cdp_lock_holder_idle(&persisted.owner_session_id, now)? {
+            tracing::info!(
+                code = "CDP_TARGET_IDLE_OWNER_RELEASED",
+                tool,
+                requester_session_id = %session_id,
+                idle_owner_session_id = %persisted.owner_session_id,
+                cdp_target_id = %persisted.owner.cdp_target_id,
+                "readback=session_registry outcome=ended_or_idle_owner_tab_released_to_requester"
+            );
+            return Ok(());
+        }
         if let Some(owner_read) = persisted_owner_registry_read.as_ref()
             && owner_read.lifecycle == "live"
             && owner_read.started_at_unix_ms <= persisted.stored_at_unix_ms

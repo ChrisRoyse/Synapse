@@ -1,15 +1,15 @@
 use std::{
+    collections::BTreeSet,
     ffi::c_void,
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock, TryLockError,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use synapse_core::{Rect, UiaPattern, win32_hwnd::hwnd_to_wire};
+use synapse_core::{
+    ElementId, Rect, UiaPattern,
+    win32_hwnd::{hwnd_from_wire, hwnd_to_wire},
+};
 use uiautomation::{
     UIAutomation, UIElement,
     core::UICacheRequest,
@@ -36,9 +36,17 @@ use crate::{
 
 type UiaJob = Box<dyn FnOnce(&UIAutomation) + Send + 'static>;
 
-static UIA_WORKER: OnceLock<Mutex<Option<Arc<ProcessUiaWorker>>>> = OnceLock::new();
+/// Reader threads that are ready for the next job. Every job gets a thread of its own, so
+/// a slow or frozen window only delays the caller that asked for it (#2282).
+static IDLE_WORKERS: Mutex<Vec<UiaWorker>> = Mutex::new(Vec::new());
+/// Ready threads kept for reuse; a burst may use more, and the extra ones end afterwards.
+const MAX_IDLE_WORKERS: usize = 8;
+/// Windows with a job in progress. One window takes one job at a time: its UI thread
+/// answers one call at a time anyway, actions stay in order, and a frozen window can never
+/// hold more than one thread.
+static BUSY_WINDOWS: Mutex<BTreeSet<isize>> = Mutex::new(BTreeSet::new());
+static BUSY_WINDOWS_CHANGED: Condvar = Condvar::new();
 const DEFAULT_UIA_WORKER_JOB_TIMEOUT: Duration = Duration::from_secs(10);
-const UIA_WORKER_BUSY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const FALLBACK_RUNTIME_ID_PREFIX: &str = "ffffffff";
 const FNV64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV64_PRIME: u64 = 0x0100_0000_01b3;
@@ -49,41 +57,56 @@ pub(super) struct RuntimeIdHexReadback {
     pub used_fallback: bool,
 }
 
-struct ProcessUiaWorker {
+/// One MTA thread with its own UI Automation client. Dropping it ends the thread once its
+/// current job, if any, returns.
+struct UiaWorker {
     tx: mpsc::Sender<UiaJob>,
-    timed_out: Arc<AtomicBool>,
-    job_lock: Mutex<()>,
 }
 
-fn worker_slot() -> &'static Mutex<Option<Arc<ProcessUiaWorker>>> {
-    UIA_WORKER.get_or_init(|| Mutex::new(None))
-}
+/// The right to run a job on one window, held by the job itself: a call that is stuck in a
+/// frozen window keeps it until Windows gives the call back.
+struct WindowTurn(isize);
 
-fn lock_worker_slot() -> A11yResult<MutexGuard<'static, Option<Arc<ProcessUiaWorker>>>> {
-    worker_slot()
-        .lock()
-        .map_err(|err| A11yError::internal(err.to_string()))
-}
-
-fn worker() -> A11yResult<Arc<ProcessUiaWorker>> {
-    let mut guard = lock_worker_slot()?;
-    if let Some(worker) = guard.as_ref() {
-        if !worker.timed_out.load(Ordering::SeqCst) {
-            return Ok(Arc::clone(worker));
-        }
-        tracing::warn!(
-            code = "A11Y_UIA_WORKER_RETIRE_TIMEOUT",
-            "retiring timed-out UIA worker before accepting another job"
-        );
-        *guard = None;
+impl Drop for WindowTurn {
+    fn drop(&mut self) {
+        busy_windows().remove(&self.0);
+        BUSY_WINDOWS_CHANGED.notify_all();
     }
-
-    let worker = Arc::new(start_worker()?);
-    *guard = Some(Arc::clone(&worker));
-    Ok(worker)
 }
 
-fn start_worker() -> A11yResult<ProcessUiaWorker> {
+fn busy_windows() -> MutexGuard<'static, BTreeSet<isize>> {
+    BUSY_WINDOWS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wait_for_window(hwnd: isize, timeout: Duration) -> Option<WindowTurn> {
+    let (mut busy, wait) = BUSY_WINDOWS_CHANGED
+        .wait_timeout_while(busy_windows(), timeout, |busy| busy.contains(&hwnd))
+        .unwrap_or_else(PoisonError::into_inner);
+    if wait.timed_out() {
+        return None;
+    }
+    busy.insert(hwnd);
+    drop(busy);
+    Some(WindowTurn(hwnd))
+}
+
+fn idle_workers() -> MutexGuard<'static, Vec<UiaWorker>> {
+    IDLE_WORKERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn take_worker() -> A11yResult<UiaWorker> {
+    let idle = idle_workers().pop();
+    idle.map_or_else(start_worker, Ok)
+}
+
+fn return_worker(worker: UiaWorker) {
+    let mut idle = idle_workers();
+    if idle.len() < MAX_IDLE_WORKERS {
+        idle.push(worker);
+    }
+}
+
+fn start_worker() -> A11yResult<UiaWorker> {
     let (tx, rx) = mpsc::channel::<UiaJob>();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -101,11 +124,7 @@ fn start_worker() -> A11yResult<ProcessUiaWorker> {
         owned_window_count = readback.owned_window_count,
         "UI Automation worker initialized"
     );
-    Ok(ProcessUiaWorker {
-        tx,
-        timed_out: Arc::new(AtomicBool::new(false)),
-        job_lock: Mutex::new(()),
-    })
+    Ok(UiaWorker { tx })
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -121,22 +140,17 @@ fn uia_worker_thread(
         return;
     }
 
-    let automation = match UIAutomation::new_direct().map_err(map_uia_error) {
-        Ok(automation) => automation,
+    match UIAutomation::new_direct().map_err(map_uia_error) {
+        Ok(automation) => {
+            let _ = ready.send(Ok(read_current_worker_state()));
+            while let Ok(job) = rx.recv() {
+                job(&automation);
+            }
+            // `automation` is released here, before the apartment closes.
+        }
         Err(err) => {
             let _ = ready.send(Err(err));
-            unsafe {
-                CoUninitialize();
-            }
-            return;
         }
-    };
-
-    let readback = read_current_worker_state();
-    let _ = ready.send(Ok(readback));
-
-    while let Ok(job) = rx.recv() {
-        job(&automation);
     }
 
     unsafe {
@@ -144,134 +158,98 @@ fn uia_worker_thread(
     }
 }
 
+/// Runs a job that belongs to no particular window.
 pub(super) fn with_automation<T: Send + 'static>(
     action: impl FnOnce(&UIAutomation) -> A11yResult<T> + Send + 'static,
 ) -> A11yResult<T> {
-    with_automation_operation("uia_worker_job", DEFAULT_UIA_WORKER_JOB_TIMEOUT, action)
+    with_automation_operation(
+        "uia_worker_job",
+        None,
+        DEFAULT_UIA_WORKER_JOB_TIMEOUT,
+        action,
+    )
+}
+
+/// Runs a job on the window an element id belongs to.
+pub(super) fn with_automation_for_element<T: Send + 'static>(
+    id: &ElementId,
+    action: impl FnOnce(&UIAutomation) -> A11yResult<T> + Send + 'static,
+) -> A11yResult<T> {
+    with_automation_operation(
+        format!("element {id}"),
+        element_window(id),
+        DEFAULT_UIA_WORKER_JOB_TIMEOUT,
+        action,
+    )
+}
+
+/// The window an element id belongs to. `None` for a malformed id, which the job refuses.
+pub(super) fn element_window(id: &ElementId) -> Option<isize> {
+    hwnd_from_wire(id.parts().ok()?.hwnd)
 }
 
 pub(super) fn with_automation_operation<T: Send + 'static>(
     operation: impl Into<String>,
+    window: Option<isize>,
     timeout: Duration,
     action: impl FnOnce(&UIAutomation) -> A11yResult<T> + Send + 'static,
 ) -> A11yResult<T> {
     let operation = operation.into();
-    let worker = worker()?;
-    if worker.timed_out.load(Ordering::SeqCst) {
-        retire_worker(&worker, "pre_send_timeout");
-        return Err(A11yError::uia_worker_timeout(format!(
-            "operation={operation} phase=worker_unavailable previous_timeout=true timeout_ms={} remediation=retry; previous UIA worker job exceeded its bounded deadline and this worker was retired so the next request can use a fresh worker",
-            timeout.as_millis()
-        )));
+    let run = move || run_job(&operation, window, timeout, action);
+    // Waiting for a window must not hold up the async tasks of other agents.
+    match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(run),
+        _ => run(),
     }
+}
 
+fn run_job<T: Send + 'static>(
+    operation: &str,
+    window: Option<isize>,
+    timeout: Duration,
+    action: impl FnOnce(&UIAutomation) -> A11yResult<T> + Send + 'static,
+) -> A11yResult<T> {
     let started = Instant::now();
-    let _job_guard = acquire_job_slot(&worker, &operation, timeout, started)?;
-    if worker.timed_out.load(Ordering::SeqCst) {
-        retire_worker(&worker, "post_lock_timeout");
-        return Err(A11yError::uia_worker_timeout(format!(
-            "operation={operation} phase=worker_unavailable previous_timeout=true timeout_ms={} elapsed_ms={} remediation=retry; previous UIA worker job exceeded its bounded deadline and this worker was retired so the next request can use a fresh worker",
-            timeout.as_millis(),
-            started.elapsed().as_millis()
-        )));
-    }
-    let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
-        return Err(A11yError::uia_worker_timeout(format!(
-            "operation={operation} phase=worker_busy timeout_ms={} elapsed_ms={} remediation=retry; UIA worker was already running a bounded job and this operation was not queued behind it",
-            timeout.as_millis(),
-            started.elapsed().as_millis()
-        )));
+    let turn = match window {
+        Some(hwnd) => Some(wait_for_window(hwnd, timeout).ok_or_else(|| {
+            A11yError::uia_worker_timeout(format!(
+                "operation={operation} phase=window_busy timeout_ms={} elapsed_ms={} remediation=retry; window 0x{hwnd:x} has not answered an earlier UI Automation call, so it is frozen or very slow; other windows are not affected",
+                timeout.as_millis(),
+                started.elapsed().as_millis()
+            ))
+        })?),
+        None => None,
     };
-
+    let worker = take_worker()?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     worker
         .tx
         .send(Box::new(move |automation| {
-            let _ = reply_tx.send(action(automation));
+            let result = action(automation);
+            drop(turn);
+            let _ = reply_tx.send(result);
         }))
-        .map_err(|err| {
-            retire_worker(&worker, "send_failed");
-            A11yError::internal(format!("send UIA worker job failed: {err}"))
-        })?;
-    match reply_rx.recv_timeout(remaining) {
-        Ok(result) => result,
+        .map_err(|err| A11yError::internal(format!("send UIA worker job failed: {err}")))?;
+    match reply_rx.recv_timeout(timeout.saturating_sub(started.elapsed())) {
+        Ok(result) => {
+            return_worker(worker);
+            result
+        }
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            worker.timed_out.store(true, Ordering::SeqCst);
-            retire_worker(&worker, "reply_timeout");
-            Err(A11yError::uia_worker_timeout(format!(
-                "operation={operation} phase=worker_reply_recv timeout_ms={} elapsed_ms={} remediation=retry; UIA provider call did not return before the bounded worker deadline, daemon stayed alive, and the worker was retired so unrelated later requests can use a fresh worker",
-                timeout.as_millis(),
-                started.elapsed().as_millis()
-            )))
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            retire_worker(&worker, "reply_disconnected");
-            Err(A11yError::internal(format!(
-                "receive UIA worker job failed for operation={operation}: channel disconnected"
-            )))
-        }
-    }
-}
-
-fn acquire_job_slot<'a>(
-    worker: &'a ProcessUiaWorker,
-    operation: &str,
-    timeout: Duration,
-    started: Instant,
-) -> A11yResult<MutexGuard<'a, ()>> {
-    loop {
-        if worker.timed_out.load(Ordering::SeqCst) {
-            return Err(A11yError::uia_worker_timeout(format!(
-                "operation={operation} phase=worker_unavailable previous_timeout=true timeout_ms={} elapsed_ms={} remediation=retry; previous UIA worker job exceeded its bounded deadline and this worker was retired so the next request can use a fresh worker",
-                timeout.as_millis(),
-                started.elapsed().as_millis()
-            )));
-        }
-        match worker.job_lock.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(err)) => {
-                return Err(A11yError::internal(format!(
-                    "UIA worker job lock poisoned for operation={operation}: {err}"
-                )));
-            }
-            Err(TryLockError::WouldBlock) => {
-                let elapsed = started.elapsed();
-                let Some(remaining) = timeout.checked_sub(elapsed) else {
-                    return Err(A11yError::uia_worker_timeout(format!(
-                        "operation={operation} phase=worker_busy timeout_ms={} elapsed_ms={} remediation=retry; UIA worker was already running a bounded job and this operation was not queued behind it",
-                        timeout.as_millis(),
-                        elapsed.as_millis()
-                    )));
-                };
-                thread::sleep(remaining.min(UIA_WORKER_BUSY_POLL_INTERVAL));
-            }
-        }
-    }
-}
-
-fn retire_worker(worker: &Arc<ProcessUiaWorker>, reason: &'static str) {
-    match lock_worker_slot() {
-        Ok(mut guard) => {
-            if guard
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, worker))
-            {
-                *guard = None;
-                tracing::warn!(
-                    code = "A11Y_UIA_WORKER_RETIRED",
-                    reason,
-                    "retired UIA worker; a later UIA request will start a fresh worker"
-                );
-            }
-        }
-        Err(error) => {
-            tracing::error!(
-                code = "A11Y_UIA_WORKER_RETIRE_FAILED",
-                reason,
-                detail = %error,
-                "could not lock UIA worker slot for retirement"
+            tracing::warn!(
+                code = "A11Y_UIA_WORKER_RETIRED",
+                operation,
+                "UIA call outlived its deadline; its thread ends when Windows gives the call back"
             );
+            Err(A11yError::uia_worker_timeout(format!(
+                "operation={operation} phase=worker_reply_recv timeout_ms={} elapsed_ms={} remediation=retry; the window did not answer within the deadline, so it is frozen or very slow; other windows are not affected",
+                timeout.as_millis(),
+                started.elapsed().as_millis()
+            )))
         }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(A11yError::internal(format!(
+            "receive UIA worker job failed for operation={operation}: the worker thread stopped while running it"
+        ))),
     }
 }
 

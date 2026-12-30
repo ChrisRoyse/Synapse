@@ -29,7 +29,7 @@ use crate::{
 use super::common::{
     TreeView, cached_bool, cached_hwnd, cached_patterns, cached_role,
     cached_runtime_id_hex_or_fallback, cached_value, create_cache_request, map_uia_error,
-    with_automation,
+    with_automation_for_element,
 };
 
 const RE_RESOLVE_NODE_BUDGET: usize = 20_000;
@@ -103,7 +103,7 @@ pub(super) fn re_resolve_on_worker(
 
 pub fn element_bounding_rect(id: &ElementId) -> A11yResult<Rect> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         element_rect(&element)
     })
@@ -111,7 +111,7 @@ pub fn element_bounding_rect(id: &ElementId) -> A11yResult<Rect> {
 
 pub fn click_element_action(id: &ElementId) -> A11yResult<ElementClickAction> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         let mut unsupported_reasons = Vec::new();
         for pattern in click_pattern_order(&element) {
@@ -441,7 +441,7 @@ fn legacy_default_action(
 
 pub fn focus_element(id: &ElementId) -> A11yResult<()> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         element.set_focus().map_err(map_uia_error)
     })
@@ -450,7 +450,7 @@ pub fn focus_element(id: &ElementId) -> A11yResult<()> {
 pub fn set_element_value(id: &ElementId, value: &str) -> A11yResult<ElementValueSetReadback> {
     let id = id.clone();
     let value = value.to_owned();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         if !cached_bool(&element, UIProperty::IsEnabled) {
             return Err(A11yError::ElementNotEnabled {
@@ -587,7 +587,7 @@ fn set_native_text_value(
 
 pub fn element_value(id: &ElementId) -> A11yResult<ElementValueReadback> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         let is_password = cached_bool(&element, UIProperty::IsPassword);
         if let Some(hwnd) = native_text_hwnd(&element)? {
@@ -1091,7 +1091,7 @@ pub fn set_element_text_selection(
     end: u32,
 ) -> A11yResult<ElementTextSelectionReadback> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         if end < start {
             return Err(A11yError::ElementValueUnsupported {
                 detail: format!(
@@ -1181,7 +1181,7 @@ fn replace_or_append_element_text(
 ) -> A11yResult<ElementTextInsertReadback> {
     let id = id.clone();
     let text = text.to_owned();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         if !cached_bool(&element, UIProperty::IsEnabled) {
             return Err(A11yError::ElementNotEnabled {
@@ -1213,7 +1213,7 @@ fn replace_or_append_element_text(
 
 pub fn element_metadata(id: &ElementId) -> A11yResult<ElementMetadataReadback> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         let automation_id = element
             .get_cached_automation_id()
@@ -1234,7 +1234,7 @@ pub fn element_metadata(id: &ElementId) -> A11yResult<ElementMetadataReadback> {
 
 pub fn scroll_element_into_view(id: &ElementId) -> A11yResult<()> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         if !cached_bool(&element, UIProperty::IsEnabled) {
             return Err(A11yError::ElementNotEnabled {
@@ -1257,7 +1257,7 @@ pub fn scroll_element_into_view(id: &ElementId) -> A11yResult<()> {
 
 pub fn scroll_element(id: &ElementId, dy: i32, dx: i32) -> A11yResult<ElementScrollReadback> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         if !cached_bool(&element, UIProperty::IsEnabled) {
             return Err(A11yError::ElementNotEnabled {
@@ -1386,7 +1386,7 @@ const fn horizontal_scroll_amount(tick: i32) -> ScrollAmount {
 
 pub fn element_scroll_state(id: &ElementId) -> A11yResult<ElementScrollStateReadback> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         scroll_state_from_element(&element)
     })
@@ -1474,7 +1474,7 @@ pub fn expand_state_of(element: &UIElement) -> A11yResult<ExpandState> {
 
 pub fn expand_state_of_id(id: &ElementId) -> A11yResult<ExpandState> {
     let id = id.clone();
-    with_automation(move |automation| {
+    with_automation_for_element(&id.clone(), move |automation| {
         let element = re_resolve_on_worker(automation, &id)?;
         expand_state_from_element(&element)
     })
