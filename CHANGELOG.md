@@ -20,6 +20,9 @@
   (`act` verbs `key` and `press`) now work in ordinary Chrome tabs; the page must
   confirm it received them, and Enter submits forms. A click that starts a slow
   page load is reported as delivered instead of failed.
+- Settle-waiting keeps a hidden tab running at normal speed while it watches.
+  Chrome slows a hidden page's timers to one a second, so a page that was still
+  updating could look finished.
 - The daemon opts out of Windows' battery slowdown for background programs.
 - Chrome Bridge 0.1.5: clicks, hover, taps and drags work in tabs that are not
   being drawn (inactive tab, covered or minimized window). They used to time out

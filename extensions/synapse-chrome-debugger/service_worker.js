@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-input-v3";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-settle-v4";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -4011,15 +4011,19 @@ async function handleBackgroundRender(params) {
   requireDebuggerApiAvailable("backgroundRender", params);
   const selected = await selectTabTarget(params, { requireTargetId: true });
   const tabId = selected.tabId;
-  const operation = String(params.operation || "");
-  if (operation !== "set" && operation !== "reset") {
-    throw bridgeError(ERROR_ACTION_TARGET_INVALID, "backgroundRender operation must be set or reset");
+  if (!["set", "set_if_hidden", "reset"].includes(params.operation)) {
+    throw bridgeError(ERROR_ACTION_TARGET_INVALID, "backgroundRender operation must be set, set_if_hidden or reset");
   }
   const waitTimeoutMs = normalizeWaitTimeout(params.waitTimeoutMs);
   const before = await pageVisibilityState(tabId);
+  // set_if_hidden leaves a page that is already drawn as it is; `turned_on` tells
+  // the caller whether there is anything to reset afterwards.
+  const operation = params.operation === "set_if_hidden"
+    ? (before === "hidden" ? "set" : "none")
+    : params.operation;
   if (operation === "set") {
     await enableBackgroundRender(tabId);
-  } else {
+  } else if (operation === "reset") {
     await disableBackgroundRender(tabId);
   }
   let after = await pageVisibilityState(tabId);
@@ -4042,6 +4046,7 @@ async function handleBackgroundRender(params) {
     title: state.title || "",
     ready_state: state.ready_state || "",
     enabled: BACKGROUND_RENDER_TABS.has(tabId),
+    turned_on: operation === "set",
     tab_active: Boolean(state.active),
     visibility_before: before,
     visibility_after: after,

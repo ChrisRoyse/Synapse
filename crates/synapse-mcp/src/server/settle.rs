@@ -1,8 +1,10 @@
 //! Settle-waiting: return once a tab or window has stopped changing, and say what changed.
 //!
 //! A tab is read as its visible text plus its controls (role, name, value); a window as
-//! its accessibility tree. The daemon polls and compares, so it works for background tabs
-//! whose own timers are throttled and survives page navigations. Nothing is activated.
+//! its accessibility tree. The daemon polls and compares, so it survives page navigations.
+//! Chrome slows the timers of a hidden tab to one a second, which would make a page look
+//! finished between two updates, so a hidden tab is kept rendering while it is watched.
+//! Nothing is activated.
 
 use std::{
     collections::HashMap,
@@ -27,6 +29,7 @@ const MAX_TIMEOUT_MS: u64 = 60_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Reads fail briefly while a page is being replaced; past this it is a real fault.
 const READ_FAILURE_GRACE: Duration = Duration::from_secs(3);
+const RENDER_START_TIMEOUT_MS: u64 = 2_000;
 const WINDOW_TREE_DEPTH: u32 = 16;
 const MAX_PAGE_CHARS: u32 = 50_000;
 const MAX_REPORTED_LINES: usize = 40;
@@ -89,6 +92,84 @@ pub(super) struct TargetView {
     loading: bool,
     lines: Vec<String>,
     partial: bool,
+}
+
+/// Keeps a hidden Chrome tab rendering, so its timers run at normal speed. Switched off by
+/// `stop`, or in the background if the wait is cancelled.
+struct TabRendering {
+    tab: Option<(i64, String)>,
+}
+
+impl TabRendering {
+    async fn start(target: &SessionTarget) -> Result<Self, ErrorData> {
+        let SessionTarget::Cdp {
+            window_hwnd,
+            cdp_target_id,
+        } = target
+        else {
+            return Ok(Self { tab: None });
+        };
+        if !cdp_target_id.starts_with("chrome-tab:") {
+            return Ok(Self { tab: None });
+        }
+        // Armed before the call, so a cancelled call is cleaned up too.
+        let mut rendering = Self {
+            tab: Some((*window_hwnd, cdp_target_id.clone())),
+        };
+        let readback = crate::chrome_debugger_bridge::background_render(
+            *window_hwnd,
+            cdp_target_id,
+            "set_if_hidden",
+            RENDER_START_TIMEOUT_MS,
+        )
+        .await;
+        match readback {
+            Ok(value) => {
+                if value["turned_on"] != true {
+                    rendering.tab = None;
+                }
+                Ok(rendering)
+            }
+            Err(error) => {
+                rendering.tab = None;
+                Err(mcp_error(
+                    error.code(),
+                    format!(
+                        "settle could not make the hidden tab run at normal speed: {}",
+                        error.detail()
+                    ),
+                ))
+            }
+        }
+    }
+
+    async fn stop(mut self) {
+        if let Some((window_hwnd, cdp_target_id)) = self.tab.take() {
+            stop_rendering(window_hwnd, &cdp_target_id).await;
+        }
+    }
+}
+
+impl Drop for TabRendering {
+    fn drop(&mut self) {
+        if let Some((window_hwnd, cdp_target_id)) = self.tab.take() {
+            tokio::spawn(async move { stop_rendering(window_hwnd, &cdp_target_id).await });
+        }
+    }
+}
+
+async fn stop_rendering(window_hwnd: i64, cdp_target_id: &str) {
+    if let Err(error) =
+        crate::chrome_debugger_bridge::background_render(window_hwnd, cdp_target_id, "reset", 0)
+            .await
+    {
+        tracing::warn!(
+            code = "SETTLE_RENDER_RESET_FAILED",
+            cdp_target_id,
+            detail = %error.detail(),
+            "a tab may keep rendering in the background until it closes"
+        );
+    }
 }
 
 struct Limits {
@@ -185,8 +266,21 @@ impl SynapseService {
                     "settle has nothing to watch: pass `target`, or set this session's target first",
                 )
             })?;
+        let rendering = TabRendering::start(&target).await?;
+        let report = self.watch(&limits, session_id, &target, before).await;
+        rendering.stop().await;
+        report
+    }
+
+    async fn watch(
+        &self,
+        limits: &Limits,
+        session_id: &str,
+        target: &SessionTarget,
+        before: Option<(SessionTarget, TargetView)>,
+    ) -> Result<SettleReport, ErrorData> {
         let started = Instant::now();
-        let before = before.and_then(|(seen, view)| (seen == target).then_some(view));
+        let before = before.and_then(|(seen, view)| (seen == *target).then_some(view));
         let compared_with = if before.is_some() {
             "before_step"
         } else {
@@ -207,8 +301,7 @@ impl SynapseService {
                 break false;
             }
             reads = reads.saturating_add(1);
-            match tokio::time::timeout(remaining, self.read_target_view(session_id, &target)).await
-            {
+            match tokio::time::timeout(remaining, self.read_target_view(session_id, target)).await {
                 Err(_elapsed) => {
                     last_read_error = Some("the last read did not finish in time".to_owned());
                     break false;
