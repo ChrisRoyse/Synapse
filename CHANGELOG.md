@@ -23,6 +23,10 @@
 - Settle-waiting keeps a hidden tab running at normal speed while it watches.
   Chrome slows a hidden page's timers to one a second, so a page that was still
   updating could look finished.
+- Screenshots of hidden tabs are taken in place. The tab used to be moved into an
+  extra window beside yours for a moment, which failed when there was no room.
+- A page action in a hidden tab keeps the page drawing from start to finish, so a
+  button's own hover or press effect no longer blocks the next click.
 - The daemon opts out of Windows' battery slowdown for background programs.
 - Chrome Bridge 0.1.5: clicks, hover, taps and drags work in tabs that are not
   being drawn (inactive tab, covered or minimized window). They used to time out
