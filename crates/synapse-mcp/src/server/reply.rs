@@ -136,7 +136,10 @@ pub(super) fn compact(
         Err(error) => return CallToolResult::error(vec![Content::text(reply.error(&error))]),
     };
     if let Some(value) = result.structured_content.take() {
-        let text = reply.tool(tool, &value);
+        let mut text = reply.tool(tool, &value);
+        if text.trim().is_empty() {
+            "nothing to report".clone_into(&mut text);
+        }
         let mut content = vec![Content::text(text)];
         content.extend(
             result
