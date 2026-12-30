@@ -1891,6 +1891,42 @@ function Set-CodexSynapseClientPolicy {
     [System.IO.File]::WriteAllText($ConfigPath, $content, $utf8NoBom)
 }
 
+function Install-SynapseConnectBridgeCopy {
+    # Stdio clients (Claude Code) reach the daemon through `--mode connect`. Run
+    # that bridge from its own copy of the binary: setup only stops processes
+    # named synapse-mcp.exe and only replaces that file, so a bridge started from
+    # synapse-connect.exe survives every deploy and simply reconnects to the new
+    # daemon. A running bridge locks its image, but Windows still allows renaming
+    # it; running bridges keep the renamed file and new ones start the fresh copy.
+    param([Parameter(Mandatory=$true)][string]$ExePath)
+
+    $bridgePath = Join-Path (Split-Path -Parent $ExePath) 'synapse-connect.exe'
+    $wantHash = Get-SynapseFileSha256 -Path $ExePath
+    if ((Test-Path -LiteralPath $bridgePath) -and ((Get-SynapseFileSha256 -Path $bridgePath) -eq $wantHash)) {
+        Info "Connect bridge copy already current path=$bridgePath sha256=$wantHash"
+    } else {
+        try {
+            Copy-Item -LiteralPath $ExePath -Destination $bridgePath -Force -ErrorAction Stop
+        } catch [System.IO.IOException] {
+            $retiredPath = "{0}.retired-{1}-{2}" -f $bridgePath, (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'), $PID
+            Move-Item -LiteralPath $bridgePath -Destination $retiredPath -Force -ErrorAction Stop
+            Info "Connect bridge copy in use; renamed running image -> $retiredPath"
+            Copy-Item -LiteralPath $ExePath -Destination $bridgePath -Force -ErrorAction Stop
+        }
+        $gotHash = Get-SynapseFileSha256 -Path $bridgePath
+        if ($gotHash -ne $wantHash) {
+            Die "SYNAPSE_CONNECT_BRIDGE_COPY_HASH_MISMATCH path=$bridgePath expected_sha256=$wantHash actual_sha256=$gotHash remediation=rerun setup; the bridge copy does not match the installed daemon binary"
+        }
+        Info "Connect bridge copy installed path=$bridgePath sha256=$gotHash"
+    }
+    # Drop retired images no bridge is running anymore; a locked one stays.
+    Get-ChildItem -LiteralPath (Split-Path -Parent $bridgePath) -Filter 'synapse-connect.exe.retired-*' -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop; Info "Removed retired connect bridge image $($_.FullName)" } catch { }
+        }
+    return $bridgePath
+}
+
 function Get-SynapseMcpProcessSnapshot {
     @(Get-CimInstance Win32_Process -Filter "Name='synapse-mcp.exe'" -ErrorAction SilentlyContinue |
         Sort-Object ProcessId |
@@ -6454,11 +6490,9 @@ if ($script:SynapsePostExitStartOnly) {
 # 5. Drain the running daemon, then install the proven binary
 # ---------------------------------------------------------------------------
 Step "Draining live daemon and installing verified binary -> $ExePath"
-Assert-SynapseRestartAllowed -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -AllowActiveClientDrain
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-}
-Stop-SynapseMcpProcesses -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -TimeoutSeconds 300
+# Everything that does not need the daemon stopped runs before the stop: every
+# second between stop and start is a window in which MCP clients see connection
+# refused, and Claude Code gives up on a server that stays down too long.
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ExePath) | Out-Null
 $backupPath = $null
 $oldInstalledHash = $null
@@ -6472,6 +6506,11 @@ if (Test-Path -LiteralPath $ExePath) {
     }
     Info "Backed up old binary -> $backupPath sha256=$backupHash"
 }
+Assert-SynapseRestartAllowed -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -AllowActiveClientDrain
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+}
+Stop-SynapseMcpProcesses -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -TimeoutSeconds 300
 if (-not $SkipBuild) {
     # A scanner can briefly hold the just-stopped binary open. The daemon is down here, so
     # wait out a short lock instead of dying on the first try; a lasting lock still fails.
@@ -6543,18 +6582,10 @@ foreach ($retiredExeName in $retiredSetupOwnedExecutables) {
 if ($script:SynapsePostExitStartOnly) {
     Info "SYNAPSE_POST_EXIT_SKIP_CHROME_BRIDGE_VERIFY reason=$PostExitContinuationReason bind=$Bind remediation=post-exit continuation avoids creating bridge peers while the dead-owner bind is still draining; daemon /health after start verifies the active Chrome bridge."
 } else {
-    Step "Verifying Chrome direct localhost bridge"
-    $chromeBridgeReadback = Invoke-SynapseChromeBridgeVerifier `
-        -InstallerPath $chromeBridgeInstaller `
-        -NativeHostExePath $ChromeNativeHostExePath
-    Info ("Chrome direct bridge verifier completed transport={0} extension_id={1} native_host_registry_present={2} native_host_manifest_present={3} policy_cleanup={4} popup_shield={5} {6}" -f `
-        $chromeBridgeReadback.daemon_bridge_transport, `
-        $chromeBridgeReadback.extension_id, `
-        $chromeBridgeReadback.native_host_registry_present, `
-        $chromeBridgeReadback.native_host_manifest_present, `
-        (($chromeBridgeReadback.chrome_policy_cleanup | ForEach-Object { "$($_.hive):$($_.reason)" }) -join ','), `
-        (($chromeBridgeReadback.chrome_policy_popup_shield | ForEach-Object { "$($_.hive):$($_.reason)" }) -join ','), `
-        (Format-SynapseChromeBridgeProfileInstallState -Readback $chromeBridgeReadback))
+    # Deferred until the new daemon serves (see below): the bridge was already
+    # preflighted before the handoff, and running this here only lengthens the
+    # window in which the daemon is down.
+    $script:SynapseDeferredChromeBridgeVerify = $true
 }
 
 # ---------------------------------------------------------------------------
@@ -6725,6 +6756,21 @@ if (-not $ok) {
 
     Die $failureDetail
 }
+if ($script:SynapseDeferredChromeBridgeVerify) {
+    Step "Verifying Chrome direct localhost bridge"
+    $chromeBridgeReadback = Invoke-SynapseChromeBridgeVerifier `
+        -InstallerPath $chromeBridgeInstaller `
+        -NativeHostExePath $ChromeNativeHostExePath
+    Info ("Chrome direct bridge verifier completed transport={0} extension_id={1} native_host_registry_present={2} native_host_manifest_present={3} policy_cleanup={4} popup_shield={5} {6}" -f `
+        $chromeBridgeReadback.daemon_bridge_transport, `
+        $chromeBridgeReadback.extension_id, `
+        $chromeBridgeReadback.native_host_registry_present, `
+        $chromeBridgeReadback.native_host_manifest_present, `
+        (($chromeBridgeReadback.chrome_policy_cleanup | ForEach-Object { "$($_.hive):$($_.reason)" }) -join ','), `
+        (($chromeBridgeReadback.chrome_policy_popup_shield | ForEach-Object { "$($_.hive):$($_.reason)" }) -join ','), `
+        (Format-SynapseChromeBridgeProfileInstallState -Readback $chromeBridgeReadback))
+}
+$connectBridgePath = Install-SynapseConnectBridgeCopy -ExePath $ExePath
 $h = Assert-SynapseChromeBridgeLiveAfterSetup `
     -Bind $Bind `
     -Token $token `
@@ -6748,14 +6794,17 @@ Write-SynapseCodexToolSurfaceSnapshot -Path $CodexToolSurfaceSnapshotPath -Surfa
 if (-not $SkipClientWiring) {
     Step "Wiring Windows-side MCP clients"
 
-    # Claude Code (Windows) speaks Streamable HTTP natively -> point at the daemon.
+    # Claude Code (Windows) goes through the stdio connect bridge, not straight to
+    # HTTP. Claude Code marks an HTTP server failed for the rest of the session
+    # when it is unreachable for a few seconds, which every deploy causes; the
+    # bridge holds the client's connection and reconnects to the new daemon.
     $claude = Get-Command claude -ErrorAction SilentlyContinue
     if ($claude) {
         try {
             & $claude.Source mcp remove synapse -s user 2>$null | Out-Null
-            & $claude.Source mcp add --scope user --transport http synapse "http://$Bind/mcp" --header "Authorization: Bearer $token"
-            Info "Claude Code (Windows) wired via HTTP transport."
-        } catch { Info "WARN: 'claude mcp add' failed: $($_.Exception.Message). Wire it manually (transport http -> http://$Bind/mcp)." }
+            & $claude.Source mcp add --scope user synapse -- $connectBridgePath --mode connect --bind $Bind
+            Info "Claude Code (Windows) wired via stdio connect bridge $connectBridgePath."
+        } catch { Info "WARN: 'claude mcp add' failed: $($_.Exception.Message). Wire it manually (stdio: $connectBridgePath --mode connect --bind $Bind)." }
     } else { Info "claude CLI not found on Windows PATH; skipping Claude Code wiring." }
 
     # Codex speaks Streamable HTTP; Claude Desktop remains stdio-only -> connect bridge.

@@ -47,6 +47,13 @@ use crate::stdio_eof::CancelOnEofRead;
 /// How long to wait for a freshly spawned daemon to become healthy.
 const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DAEMON_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// How long to wait for a daemon that is down while no setup deploy is running
+/// (for example a crash the scheduled task is restarting) before spawning one.
+const DAEMON_RETURN_GRACE: Duration = Duration::from_secs(3);
+/// How long to wait for the daemon while a setup deploy holds the maintenance
+/// lock. A deploy stops the daemon only briefly, but the whole run can last
+/// several minutes; spawning a second daemon then would race the installer.
+const DAEMON_MAINTENANCE_WAIT_TIMEOUT: Duration = Duration::from_mins(15);
 // rmcp bounds its internal session DELETE to five seconds. Keep our transport
 // join bound outside that window so a healthy-but-slow DELETE can finish and be
 // observed instead of having its join future detached at three seconds.
@@ -1359,10 +1366,27 @@ async fn probe_health(bind: &str, token: &str) -> bool {
     else {
         return false;
     };
-    match client.get(&url).bearer_auth(token).send().await {
-        Ok(resp) => resp.status().is_success(),
-        Err(_) => false,
+    let Ok(resp) = client.get(&url).bearer_auth(token).send().await else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
     }
+    // A daemon that is shutting down still answers /health with 200 but
+    // refuses MCP requests with 503. Reconnecting to it only fails again, so a
+    // draining daemon is not a ready one: wait for its replacement instead.
+    match resp.json::<serde_json::Value>().await {
+        Ok(health) => !health_reports_draining(&health),
+        Err(_) => true,
+    }
+}
+
+/// True when a /health body says the daemon has begun its restart drain.
+fn health_reports_draining(health: &serde_json::Value) -> bool {
+    health
+        .pointer("/subsystems/daemon_drain/status")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| status == "draining")
 }
 
 /// Spawn the shared daemon detached (its own stdio = null so it never writes to
@@ -1370,7 +1394,7 @@ async fn probe_health(bind: &str, token: &str) -> bool {
 /// guard ensures that if several bridges race to spawn, only one daemon wins.
 #[cfg(not(windows))]
 fn spawn_detached_daemon(bind: &str, db: Option<&Path>) -> anyhow::Result<()> {
-    let exe = std::env::current_exe().context("resolve current executable path")?;
+    let exe = daemon_executable()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["--mode", "http", "--bind", bind]);
     if let Some(db) = db {
@@ -1397,7 +1421,7 @@ fn spawn_detached_daemon(bind: &str, db: Option<&Path>) -> anyhow::Result<()> {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    let exe = std::env::current_exe().context("resolve current executable path")?;
+    let exe = daemon_executable()?;
     let mut command_line = String::new();
     command_line.push('"');
     command_line.push_str(&exe.to_string_lossy());
@@ -1463,9 +1487,98 @@ fn spawn_detached_daemon(bind: &str, db: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ensure a shared daemon is reachable at `bind`: probe, and if absent spawn one
-/// (guarded) and wait until it is healthy. Errors (no fallback) if it never
-/// comes up within [`DAEMON_READY_TIMEOUT`].
+/// Path of the setup maintenance lock. Setup holds this file open (read-only
+/// sharing) for the whole deploy, so a write open fails with a sharing
+/// violation exactly while a deploy is running.
+fn setup_maintenance_lock_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("SYNAPSE_SETUP_MAINTENANCE_LOCK")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA").map(|dir| {
+                std::path::PathBuf::from(dir)
+                    .join("synapse")
+                    .join("setup-maintenance.lock.json")
+            })
+        })
+}
+
+/// True while a setup deploy holds the maintenance lock. A stale file left by
+/// a crashed setup is not held open, so it never reads as active.
+fn setup_maintenance_active() -> bool {
+    let Some(path) = setup_maintenance_lock_path() else {
+        return false;
+    };
+    match std::fs::OpenOptions::new().write(true).open(&path) {
+        Ok(_) => false,
+        // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION.
+        Err(error) => matches!(error.raw_os_error(), Some(32 | 33)),
+    }
+}
+
+/// The executable to start as the HTTP daemon. The bridge may run from its own
+/// copy (`synapse-connect.exe`) so deploys never lock or stop it; the daemon
+/// must still be the installed `synapse-mcp.exe` next to it, which is what
+/// setup manages.
+fn daemon_executable() -> anyhow::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe().context("resolve current executable path")?;
+    let is_daemon_binary = exe
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("synapse-mcp"));
+    if !is_daemon_binary {
+        let sibling = exe.with_file_name(if cfg!(windows) {
+            "synapse-mcp.exe"
+        } else {
+            "synapse-mcp"
+        });
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+    Ok(exe)
+}
+
+/// Wait for a daemon that is down to come back on its own: through a setup
+/// deploy (maintenance lock held) or a short restart. Returns true once it
+/// answers health.
+async fn wait_for_daemon_return(bind: &str, token: &str) -> bool {
+    let started = tokio::time::Instant::now();
+    let mut announced_maintenance = false;
+    loop {
+        let maintenance = setup_maintenance_active();
+        if maintenance && !announced_maintenance {
+            announced_maintenance = true;
+            tracing::warn!(
+                code = "MCP_CONNECT_DAEMON_MAINTENANCE_WAIT",
+                bind = %bind,
+                timeout_s = DAEMON_MAINTENANCE_WAIT_TIMEOUT.as_secs(),
+                "daemon is down while setup holds the maintenance lock; waiting for the deployed daemon instead of spawning one"
+            );
+        }
+        let limit = if maintenance {
+            DAEMON_MAINTENANCE_WAIT_TIMEOUT
+        } else {
+            DAEMON_RETURN_GRACE
+        };
+        if started.elapsed() >= limit {
+            return false;
+        }
+        tokio::time::sleep(DAEMON_POLL_INTERVAL).await;
+        if probe_health(bind, token).await {
+            tracing::info!(
+                code = "MCP_CONNECT_DAEMON_RETURNED",
+                bind = %bind,
+                waited_ms = started.elapsed().as_millis() as u64,
+                during_maintenance = announced_maintenance,
+                "shared daemon answered health again"
+            );
+            return true;
+        }
+    }
+}
+
+/// Ensure a shared daemon is reachable at `bind`: probe; if absent, wait for a
+/// deploy or restart already in progress; only then spawn one (guarded) and
+/// wait until it is healthy. Errors (no fallback) if it never comes up.
 async fn ensure_daemon_running(bind: &str, db: Option<&Path>, token: &str) -> anyhow::Result<()> {
     if probe_health(bind, token).await {
         tracing::info!(
@@ -1474,6 +1587,15 @@ async fn ensure_daemon_running(bind: &str, db: Option<&Path>, token: &str) -> an
             "shared daemon already running"
         );
         return Ok(());
+    }
+    if wait_for_daemon_return(bind, token).await {
+        return Ok(());
+    }
+    if setup_maintenance_active() {
+        anyhow::bail!(
+            "MCP_CONNECT_DAEMON_MAINTENANCE_TIMEOUT: shared daemon at {bind} stayed down for {}s while setup held the maintenance lock; not spawning a competing daemon",
+            DAEMON_MAINTENANCE_WAIT_TIMEOUT.as_secs()
+        );
     }
     tracing::info!(
         code = "MCP_CONNECT_DAEMON_SPAWNING",
@@ -1608,10 +1730,21 @@ async fn replace_daemon_transport(
     ensure_daemon_running(bind, db, token)
         .await
         .context("ensure daemon is reachable before closing prior transport")?;
-    close_daemon_transport_verified(daemon, cleanup)
+    // The prior generation's session belonged to a daemon that is gone or
+    // draining, so its DELETE readback can legitimately fail (503 from a
+    // draining daemon). That failure stays recorded in the session ledger and is
+    // reported at bridge shutdown, but it must not end the bridge: ending it
+    // drops the client, which is exactly the outage the reconnect exists to hide.
+    if let Err(error) = close_daemon_transport_verified(daemon, cleanup)
         .await
         .into_result()
-        .context("close prior daemon transport before reconnect")?;
+    {
+        tracing::warn!(
+            code = "MCP_CONNECT_PRIOR_TRANSPORT_CLOSE_UNVERIFIED",
+            error = %format!("{error:#}"),
+            "prior daemon transport did not close cleanly during reconnect; continuing with a fresh transport"
+        );
+    }
     *daemon = new_daemon_transport(uri, token, cleanup)
         .context("open replacement daemon transport after daemon health readback")?;
     Ok(())
