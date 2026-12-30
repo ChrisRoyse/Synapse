@@ -79,10 +79,10 @@ impl SynapseService {
         });
         match (recording_enabled, m3_scaffold_ready) {
             (true, true) => {
-                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and 40-tool facade surface (recording enabled)"
+                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and a facade tool surface (recording enabled)"
             }
             (false, true) => {
-                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and 40-tool facade surface"
+                "Synapse MCP server with M1 perception, M2 action, M3 autonomy, and a facade tool surface"
             }
             (true, false) => {
                 "Synapse MCP server with M1 perception and M2 action (recording enabled)"
