@@ -461,10 +461,10 @@ impl SynapseService {
             Err(error) => (None, Some(error_snapshot(&error))),
         };
         let (profile, tool_surface_sha256, tool_profile_read_error) =
-            match self.tool_profile_snapshot(mcp_session_id) {
-                Ok(snapshot) => (
-                    Some(snapshot.profile.as_str().to_owned()),
-                    Some(snapshot.visible_tool_sha256),
+            match self.session_surface(mcp_session_id) {
+                Ok((profile, view)) => (
+                    Some(profile.as_str().to_owned()),
+                    Some(view.names_sha256.clone()),
                     None,
                 ),
                 Err(error) => (None, None, Some(error_snapshot(&error))),

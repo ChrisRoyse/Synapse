@@ -611,13 +611,9 @@ install-synapse-chrome-debugger.ps1  # install/register Chrome native host + deb
 add-defender-exclusions.ps1          # add Defender real-time-scan exclusions for the Rust build tree (major build-speed win)
 repo-maintenance.ps1                 # prune merged/stale git worktrees + cargo-sweep stale build artifacts (disk-buildup control)
 install-maintenance-task.ps1         # register/remove a Windows Scheduled Task running repo-maintenance.ps1
-run-daemon-with-secrets.ps1          # start shared daemon with cloud model API keys injected from Infisical (no secret on disk)
 run-issue-daemon.ps1                 # start an issue-diagnostic daemon from a copied dev synapse-mcp.exe so target\debug stays relinkable
-start-local-model-endpoint.ps1       # serve a local model as an OpenAI-compatible endpoint (vLLM)
 check_doc_paths.ps1                  # validate documentation file paths
-local-model-openai-chat.py           # serve a cached HF chat model as OpenAI chat-completions (operational helper)
 manual_mcp_stdio_probe.py            # manual MCP-over-stdio probe (launches synapse-mcp as an MCP client would)
-swarm.py                             # run a local-model agent swarm against a live daemon (operational probe)
 ```
 
 ### `tests/` (workspace-level)

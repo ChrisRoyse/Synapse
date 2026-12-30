@@ -220,7 +220,7 @@ The daemon-owned `/events` channel is distinct from the rmcp `/mcp` GET stream.
 
 ### 5.2 Daemon lifecycle ledger (`daemon_lifecycle.rs`)
 
-A process-global ledger written to four files under the DB directory: `daemon-run-current.json`, `daemon-tool-last.json`, `daemon-tool-events.jsonl`, `daemon-exit.jsonl`. `configure(...)` records the current run and, if the previous `run-current` had no `ended_at`, appends a `previous_run_unclean` exit event. `begin_tool_call`/`ToolCallGuard::finish_ok|error|panic` bracket every tool call; `record_context_event` logs out-of-band context events; `record_graceful_exit`/`record_top_level_error` close out a run. The installed panic hook records panics here. `health_subsystem()` and `in_flight_tool_calls_for_session()` expose state to health and session tools.
+A process-global ledger written to three files under the DB directory: `daemon-run-current.json`, `daemon-tool-events.jsonl`, `daemon-exit.jsonl`. `configure(...)` records the current run and, if the previous `run-current` had no `ended_at`, appends a `previous_run_unclean` exit event. `begin_tool_call`/`ToolCallGuard::finish_ok|error|panic` bracket every tool call; `record_context_event` logs out-of-band context events; `record_graceful_exit`/`record_top_level_error` close out a run. The installed panic hook records panics here. `health_subsystem()` and `in_flight_tool_calls_for_session()` expose state to health and session tools.
 
 ### 5.3 Drain / shutdown (`server/drain.rs`)
 

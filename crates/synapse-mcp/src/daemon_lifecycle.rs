@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead as _, BufReader, BufWriter, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,7 +16,6 @@ use synapse_core::SubsystemHealth;
 
 const SCHEMA_VERSION: u32 = 1;
 const RUN_CURRENT_FILE: &str = "daemon-run-current.json";
-const TOOL_LAST_FILE: &str = "daemon-tool-last.json";
 const TOOL_EVENTS_FILE: &str = "daemon-tool-events.jsonl";
 const EXIT_EVENTS_FILE: &str = "daemon-exit.jsonl";
 const LIFECYCLE_LOCK_FILE: &str = "daemon-lifecycle.lock";
@@ -37,8 +36,16 @@ const MAX_LEDGER_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_LEDGER_SEGMENTS: usize = 5;
 const MAX_RETAINED_LEDGER_FILES: usize = MAX_LEDGER_SEGMENTS + 1;
 
+/// How long tool events may wait for the disk before the background thread syncs
+/// them. Every event is handed to the OS before its call proceeds, so a daemon
+/// crash or kill loses nothing; only a power cut or OS crash can lose this window.
+const TOOL_LEDGER_SYNC_DELAY: Duration = Duration::from_millis(250);
+
 static STATE: OnceLock<Mutex<Option<DaemonLifecycleState>>> = OnceLock::new();
 static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+static TOOL_LEDGER_SYNC_THREAD: Mutex<bool> = Mutex::new(false);
+static TOOL_LEDGER_UNSYNCED: Mutex<Option<Arc<File>>> = Mutex::new(None);
+static TOOL_LEDGER_WAKE: Condvar = Condvar::new();
 
 #[derive(Clone, Debug)]
 pub(crate) struct DaemonLifecycleConfig {
@@ -55,7 +62,6 @@ pub(crate) struct DaemonLifecycleConfig {
 pub(crate) struct DaemonLifecyclePaths {
     pub db_path: String,
     pub run_current_path: String,
-    pub tool_last_path: String,
     pub tool_events_path: String,
     pub exit_events_path: String,
 }
@@ -201,6 +207,12 @@ struct DaemonLifecycleState {
     in_flight: BTreeMap<u64, ToolEvent>,
     seq: u64,
     last_error: Option<String>,
+    /// Most recent tool event of this run, for exit and panic records.
+    last_tool_event: Option<ToolEvent>,
+    /// Append handle for the active tool-event segment, kept open across calls.
+    tool_events_file: Option<Arc<File>>,
+    /// Set while the background sync of the tool-event ledger is failing.
+    tool_sync_error: Option<String>,
     /// Current byte size of the active `daemon-tool-events.jsonl` segment,
     /// tracked in memory so the append hot path never stats the file. Seeded
     /// from the existing file size at [`configure`] and updated after each
@@ -372,7 +384,6 @@ pub(crate) fn configure(config: DaemonLifecycleConfig) -> anyhow::Result<DaemonL
     let paths = DaemonLifecyclePaths {
         db_path: config.db_path.display().to_string(),
         run_current_path: config.db_path.join(RUN_CURRENT_FILE).display().to_string(),
-        tool_last_path: config.db_path.join(TOOL_LAST_FILE).display().to_string(),
         tool_events_path: config.db_path.join(TOOL_EVENTS_FILE).display().to_string(),
         exit_events_path: config.db_path.join(EXIT_EVENTS_FILE).display().to_string(),
     };
@@ -422,14 +433,14 @@ pub(crate) fn configure(config: DaemonLifecycleConfig) -> anyhow::Result<DaemonL
                         paths.run_current_path
                     )
                 })?;
-            let previous_last_tool = read_optional_json::<ToolEvent>(Path::new(
-                &paths.tool_last_path,
-            ))
-            .with_context(|| format!("read daemon lifecycle last tool {}", paths.tool_last_path))?;
-
             if let Some(previous) = previous_run.as_ref()
                 && previous.ended_at_unix_ms.is_none()
             {
+                let (last_tool_event, in_flight_tool_events) =
+                    recover_run_tool_events(Path::new(&paths.tool_events_path), &previous.run_id)
+                        .with_context(|| {
+                        format!("recover last tool events of run {}", previous.run_id)
+                    })?;
                 append_bounded_json_line(
                 Path::new(&paths.exit_events_path),
                 &ExitEvent {
@@ -445,12 +456,8 @@ pub(crate) fn configure(config: DaemonLifecycleConfig) -> anyhow::Result<DaemonL
                     }),
                     recorded_at_unix_ms: now_unix_ms(),
                     run: Some(previous.clone()),
-                    last_tool_event: previous_last_tool.clone(),
-                    in_flight_tool_events: previous_last_tool
-                        .iter()
-                        .filter(|event| event.status == "started")
-                        .cloned()
-                        .collect(),
+                    last_tool_event,
+                    in_flight_tool_events,
                     paths: paths.clone(),
                 },
                 &mut exit_events_bytes,
@@ -476,10 +483,14 @@ pub(crate) fn configure(config: DaemonLifecycleConfig) -> anyhow::Result<DaemonL
         in_flight: BTreeMap::new(),
         seq: 0,
         last_error: None,
+        last_tool_event: None,
+        tool_events_file: None,
+        tool_sync_error: None,
         tool_events_bytes,
         exit_events_bytes,
         max_segment_bytes,
     };
+    start_tool_ledger_sync_thread()?;
     let slot = state_slot();
     let mut guard = slot
         .lock()
@@ -488,7 +499,6 @@ pub(crate) fn configure(config: DaemonLifecycleConfig) -> anyhow::Result<DaemonL
     tracing::info!(
         code = "MCP_DAEMON_LIFECYCLE_CONFIGURED",
         run_current_path = %paths.run_current_path,
-        tool_last_path = %paths.tool_last_path,
         tool_events_path = %paths.tool_events_path,
         exit_events_path = %paths.exit_events_path,
         "daemon lifecycle ledger configured"
@@ -781,7 +791,7 @@ pub(crate) fn health_subsystem() -> SubsystemHealth {
             ..SubsystemHealth::default()
         };
     };
-    let status = if state.last_error.is_some() {
+    let status = if state.last_error.is_some() || state.tool_sync_error.is_some() {
         "error"
     } else {
         "ok"
@@ -814,11 +824,12 @@ pub(crate) fn diagnostic_value() -> Value {
                 "exit_events",
             );
             json!({
-                "status": if state.last_error.is_some() { "error" } else { "ok" },
+                "status": if state.last_error.is_some() || state.tool_sync_error.is_some() { "error" } else { "ok" },
                 "run_id": state.run.run_id,
                 "pid": state.run.pid,
                 "paths": state.paths,
                 "last_error": state.last_error,
+                "tool_ledger_sync_error": state.tool_sync_error,
                 "in_flight_count": state.in_flight.len(),
                 "ledgers": {
                     "tool_events": tool_ledger,
@@ -871,7 +882,7 @@ pub(crate) fn recent_tool_usage(max_rows: usize, max_aggregates: usize) -> ToolU
             break;
         }
         let lines = match File::open(path).map(BufReader::new) {
-            Ok(reader) => reader.lines().collect::<Result<Vec<_>, _>>(),
+            Ok(reader) => reader.split(b'\n').collect::<Result<Vec<_>, _>>(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(error) => Err(error),
         };
@@ -892,7 +903,7 @@ pub(crate) fn recent_tool_usage(max_rows: usize, max_aggregates: usize) -> ToolU
             if rows_scanned >= max_rows {
                 break;
             }
-            let Ok(event) = serde_json::from_str::<ToolEvent>(&line) else {
+            let Ok(event) = serde_json::from_slice::<ToolEvent>(&line) else {
                 rows_scanned = rows_scanned.saturating_add(1);
                 continue;
             };
@@ -1116,6 +1127,7 @@ fn append_diagnostic_event(
     let Some(state) = guard.as_mut() else {
         bail!("daemon lifecycle ledger is not configured");
     };
+    sync_tool_ledger(state)?;
     let event = ExitEvent {
         schema_version: SCHEMA_VERSION,
         run_id: state.run.run_id.clone(),
@@ -1125,8 +1137,7 @@ fn append_diagnostic_event(
         detail,
         recorded_at_unix_ms: now_unix_ms(),
         run: Some(state.run.clone()),
-        last_tool_event: read_optional_json(Path::new(&state.paths.tool_last_path))
-            .with_context(|| format!("read last tool event {}", state.paths.tool_last_path))?,
+        last_tool_event: state.last_tool_event.clone(),
         in_flight_tool_events: state.in_flight.values().cloned().collect(),
         paths: state.paths.clone(),
     };
@@ -1170,6 +1181,7 @@ fn record_exit_for_state_locked(
     let mut run = state.run.clone();
     run.ended_at_unix_ms = Some(now_unix_ms());
     run.ended_reason = Some(cause.to_owned());
+    sync_tool_ledger(state)?;
     let event = ExitEvent {
         schema_version: SCHEMA_VERSION,
         run_id: state.run.run_id.clone(),
@@ -1179,8 +1191,7 @@ fn record_exit_for_state_locked(
         detail,
         recorded_at_unix_ms: now_unix_ms(),
         run: Some(run.clone()),
-        last_tool_event: read_optional_json(Path::new(&state.paths.tool_last_path))
-            .with_context(|| format!("read last tool event {}", state.paths.tool_last_path))?,
+        last_tool_event: state.last_tool_event.clone(),
         in_flight_tool_events: state.in_flight.values().cloned().collect(),
         paths: state.paths.clone(),
     };
@@ -1254,22 +1265,144 @@ fn write_tool_event_inner(
     state: &mut DaemonLifecycleState,
     event: &ToolEvent,
 ) -> anyhow::Result<()> {
-    append_tool_event(state, event)?;
-    let tool_last_path = state.paths.tool_last_path.clone();
-    write_json_atomic(Path::new(&tool_last_path), event)
-        .with_context(|| format!("write daemon last tool {tool_last_path}"))
-}
-
-fn append_tool_event(state: &mut DaemonLifecycleState, event: &ToolEvent) -> anyhow::Result<()> {
-    let tool_events_path = state.paths.tool_events_path.clone();
-    append_bounded_json_line(
-        Path::new(&tool_events_path),
-        event,
-        &mut state.tool_events_bytes,
+    let path = PathBuf::from(&state.paths.tool_events_path);
+    let line = encode_ledger_line(&path, event)?;
+    let mut active_bytes = state.tool_events_bytes;
+    if ledger_needs_rotation(active_bytes, &line, state.max_segment_bytes) {
+        sync_tool_ledger(state)?;
+        state.tool_events_file = None;
+    }
+    prepare_ledger_for_line(
+        &path,
+        &line,
+        &mut active_bytes,
         state.max_segment_bytes,
         "tool_events",
-    )
-    .with_context(|| format!("append daemon tool event {tool_events_path}"))
+    )?;
+    state.tool_events_bytes = active_bytes;
+    let file = match &state.tool_events_file {
+        Some(file) => Arc::clone(file),
+        None => {
+            let file = Arc::new(open_ledger_append(&path)?);
+            state.tool_events_file = Some(Arc::clone(&file));
+            file
+        }
+    };
+    if let Err(error) = (&*file).write_all(&line) {
+        // A partial line may be on disk. Reopen next time and count what is there.
+        state.tool_events_file = None;
+        state.tool_events_bytes = fs::metadata(&path).map_or(active_bytes, |meta| meta.len());
+        return Err(error).with_context(|| format!("append daemon tool event {}", path.display()));
+    }
+    state.tool_events_bytes = active_bytes.saturating_add(ledger_line_len(&line));
+    state.last_tool_event = Some(event.clone());
+    *TOOL_LEDGER_UNSYNCED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(file);
+    TOOL_LEDGER_WAKE.notify_one();
+    Ok(())
+}
+
+/// Force every tool event written so far to disk now.
+fn sync_tool_ledger(state: &DaemonLifecycleState) -> anyhow::Result<()> {
+    let Some(file) = &state.tool_events_file else {
+        return Ok(());
+    };
+    file.sync_data()
+        .with_context(|| format!("sync daemon tool events {}", state.paths.tool_events_path))
+}
+
+/// Tool events are synced here, off the call path and outside the lifecycle lock,
+/// so agents calling at the same time never wait for each other's disk flushes.
+fn start_tool_ledger_sync_thread() -> anyhow::Result<()> {
+    let mut started = TOOL_LEDGER_SYNC_THREAD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if *started {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .name("synapse-tool-ledger-sync".to_owned())
+        .spawn(|| {
+            loop {
+                {
+                    let unsynced = TOOL_LEDGER_UNSYNCED
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    drop(
+                        TOOL_LEDGER_WAKE
+                            .wait_while(unsynced, |file| file.is_none())
+                            .unwrap_or_else(PoisonError::into_inner),
+                    );
+                }
+                std::thread::sleep(TOOL_LEDGER_SYNC_DELAY);
+                let file = TOOL_LEDGER_UNSYNCED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                let Some(file) = file else { continue };
+                record_tool_ledger_sync(file.sync_data());
+            }
+        })
+        .context("start daemon tool-event ledger sync thread")?;
+    *started = true;
+    Ok(())
+}
+
+fn record_tool_ledger_sync(result: io::Result<()>) {
+    if let Err(error) = &result {
+        tracing::error!(
+            code = "MCP_DAEMON_LIFECYCLE_SYNC_FAILED",
+            error = %error,
+            "daemon tool-event ledger could not be synced to disk; recent events would be lost in a power cut"
+        );
+    }
+    let mut guard = state_slot().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(state) = guard.as_mut() {
+        state.tool_sync_error = result.err().map(|error| error.to_string());
+    }
+}
+
+/// The last tool event of `run_id` and the calls it never finished, read back from
+/// the ledger after that run ended without recording an exit.
+fn recover_run_tool_events(
+    active: &Path,
+    run_id: &str,
+) -> anyhow::Result<(Option<ToolEvent>, Vec<ToolEvent>)> {
+    let mut last = None;
+    let mut in_flight = BTreeMap::new();
+    let mut unreadable = 0_u64;
+    for path in lifecycle_ledger_paths_oldest_first(active)? {
+        let file = File::open(&path).with_context(|| format!("open {}", path.display()))?;
+        for line in BufReader::new(file).split(b'\n') {
+            let line = line.with_context(|| format!("read {}", path.display()))?;
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(event) = serde_json::from_slice::<ToolEvent>(&line) else {
+                unreadable = unreadable.saturating_add(1);
+                continue;
+            };
+            if event.run_id != run_id {
+                continue;
+            }
+            if event.status == "started" {
+                in_flight.insert(event.seq, event.clone());
+            } else {
+                in_flight.remove(&event.seq);
+            }
+            last = Some(event);
+        }
+    }
+    if unreadable > 0 {
+        tracing::warn!(
+            code = "MCP_DAEMON_LIFECYCLE_LEDGER_UNREADABLE_RECORDS",
+            path = %active.display(),
+            unreadable,
+            "daemon tool-event ledger holds records cut short by an earlier crash; they were skipped"
+        );
+    }
+    Ok((last, in_flight.into_values().collect()))
 }
 
 fn append_exit_event(state: &mut DaemonLifecycleState, event: &ExitEvent) -> anyhow::Result<()> {
@@ -1321,12 +1454,42 @@ fn append_bounded_json_line<T: Serialize>(
     max_segment_bytes: u64,
     ledger_name: &'static str,
 ) -> anyhow::Result<()> {
+    let line = encode_ledger_line(path, value)?;
+    prepare_ledger_for_line(path, &line, active_bytes, max_segment_bytes, ledger_name)?;
+    let mut file = open_ledger_append(path)?;
+    file.write_all(&line)
+        .with_context(|| format!("write daemon lifecycle ledger {}", path.display()))?;
+    file.sync_data()
+        .with_context(|| format!("sync {}", path.display()))?;
+    *active_bytes = active_bytes.saturating_add(ledger_line_len(&line));
+    Ok(())
+}
+
+fn encode_ledger_line<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(value)
         .with_context(|| format!("encode JSON line {}", path.display()))?;
     line.push(b'\n');
-    let line_len = u64::try_from(line.len()).unwrap_or(u64::MAX);
+    Ok(line)
+}
 
-    if *active_bytes > 0 && active_bytes.saturating_add(line_len) > max_segment_bytes {
+fn ledger_line_len(line: &[u8]) -> u64 {
+    u64::try_from(line.len()).unwrap_or(u64::MAX)
+}
+
+fn ledger_needs_rotation(active_bytes: u64, line: &[u8], max_segment_bytes: u64) -> bool {
+    active_bytes > 0 && active_bytes.saturating_add(ledger_line_len(line)) > max_segment_bytes
+}
+
+/// Rotate the active segment when `line` does not fit, and flag oversized records.
+fn prepare_ledger_for_line(
+    path: &Path,
+    line: &[u8],
+    active_bytes: &mut u64,
+    max_segment_bytes: u64,
+    ledger_name: &'static str,
+) -> anyhow::Result<()> {
+    let line_len = ledger_line_len(line);
+    if ledger_needs_rotation(*active_bytes, line, max_segment_bytes) {
         if let Err(error) = rotate_ledger(path, ledger_name) {
             let detail = format!("{error:#}");
             tracing::error!(
@@ -1363,22 +1526,18 @@ fn append_bounded_json_line<T: Serialize>(
         );
     }
 
+    Ok(())
+}
+
+fn open_ledger_append(path: &Path) -> anyhow::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let mut file = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
-        .with_context(|| format!("open append {}", path.display()))?;
-    file.write_all(&line)
-        .with_context(|| format!("write daemon lifecycle ledger {}", path.display()))?;
-    file.flush()
-        .with_context(|| format!("flush {}", path.display()))?;
-    file.sync_data()
-        .with_context(|| format!("sync {}", path.display()))?;
-    *active_bytes = active_bytes.saturating_add(line_len);
-    Ok(())
+        .with_context(|| format!("open append {}", path.display()))
 }
 
 fn reconcile_jsonl_ledger(
@@ -1987,6 +2146,7 @@ fn health_detail_for_state(state: &DaemonLifecycleState) -> String {
     let last_error = state
         .last_error
         .as_deref()
+        .or(state.tool_sync_error.as_deref())
         .map_or_else(|| "none".to_owned(), ToOwned::to_owned);
     let tool_ledger = ledger_summary_for_health(
         Path::new(&state.paths.tool_events_path),
@@ -1997,11 +2157,10 @@ fn health_detail_for_state(state: &DaemonLifecycleState) -> String {
         state.max_segment_bytes,
     );
     format!(
-        "run_id={} pid={} run_current_path={} tool_last_path={} tool_events_path={} exit_events_path={} in_flight_count={} tool_ledger={} exit_ledger={} last_error={}",
+        "run_id={} pid={} run_current_path={} tool_events_path={} exit_events_path={} in_flight_count={} tool_ledger={} exit_ledger={} last_error={}",
         state.run.run_id,
         state.run.pid,
         state.paths.run_current_path,
-        state.paths.tool_last_path,
         state.paths.tool_events_path,
         state.paths.exit_events_path,
         state.in_flight.len(),

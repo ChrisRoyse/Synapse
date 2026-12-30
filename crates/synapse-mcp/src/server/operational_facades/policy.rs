@@ -12,9 +12,9 @@ pub(super) fn require_maintenance_profile(
     source_of_truth: &'static str,
 ) -> Result<(), ErrorData> {
     let session_id = crate::server::context::mcp_session_id_from_request_context(request_context)?;
-    let snapshot = service.tool_profile_snapshot(session_id.as_deref())?;
+    let profile = service.session_tool_profile(session_id.as_deref())?;
     if matches!(
-        snapshot.profile,
+        profile,
         ToolProfileKind::BreakGlass | ToolProfileKind::FullCapability
     ) {
         return Ok(());
@@ -23,7 +23,7 @@ pub(super) fn require_maintenance_profile(
         tool,
         operation,
         source_id,
-        snapshot.profile,
+        profile,
         source_of_truth,
         "switch to an explicit maintenance profile with operator intent before running this mutating operation; normal_agent may use the read-only operation first",
     ))

@@ -106,13 +106,14 @@ impl SynapseService {
         request_context: &RequestContext<RoleServer>,
     ) -> Result<(), ErrorData> {
         let session_id = super::context::mcp_session_id_from_request_context(request_context)?;
-        let snapshot = self.tool_profile_snapshot(session_id.as_deref())?;
+        let profile = self.session_tool_profile(session_id.as_deref())?;
         if matches!(
-            snapshot.profile,
+            profile,
             ToolProfileKind::BreakGlass | ToolProfileKind::FullCapability
         ) {
             return Ok(());
         }
+        let snapshot = self.tool_profile_snapshot(session_id.as_deref())?;
         Err(ErrorData::new(
             ErrorCode(-32099),
             format!(
@@ -126,7 +127,7 @@ impl SynapseService {
                 "source_id": source_id,
                 "source_of_truth": "CF_SESSIONS mcp/tool-profile/v1/<session_id>",
                 "session_id": session_id,
-                "profile": snapshot.profile.as_str(),
+                "profile": profile.as_str(),
                 "profile_label": snapshot.profile_label,
                 "policy_row": snapshot.policy_row,
                 "remediation": "call profile operation=set profile=break_glass confirm_break_glass=true reason=<privacy mutation reason> after acquiring any required lease, or run from the trusted full_capability local-agent/admin profile",

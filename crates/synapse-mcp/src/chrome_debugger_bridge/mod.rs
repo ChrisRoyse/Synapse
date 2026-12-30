@@ -1696,15 +1696,28 @@ fn format_disable_reasons(disable_reasons: &[u64]) -> String {
     }
 }
 
-fn external_chrome_native_messaging_processes() -> Vec<String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+/// The live process table with command lines.
+///
+/// Every browser command checks it, so one table is kept: each refresh adds and drops
+/// processes, but a command line is read only once because it cannot change.
+fn live_process_commands() -> std::sync::MutexGuard<'static, sysinfo::System> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-    let mut system = System::new();
+    static TABLE: OnceLock<Mutex<System>> = OnceLock::new();
+    let mut system = TABLE
+        .get_or_init(|| Mutex::new(System::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::everything(),
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
     );
+    system
+}
+
+fn external_chrome_native_messaging_processes() -> Vec<String> {
+    let system = live_process_commands();
     system
         .processes()
         .iter()
@@ -1741,14 +1754,7 @@ fn external_chrome_native_messaging_processes() -> Vec<String> {
 }
 
 fn external_chrome_layout_infobar_processes() -> Vec<String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::everything(),
-    );
+    let system = live_process_commands();
     system
         .processes()
         .iter()

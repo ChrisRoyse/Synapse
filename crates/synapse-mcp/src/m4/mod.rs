@@ -8834,8 +8834,26 @@ fn resolve_program_on_path(program: &str, path: &str, pathext: &str) -> Option<S
 /// lets an agent pick a resolvable primitive up front. `findstr` (a Windows
 /// built-in) and PowerShell `Select-String` are the documented always-available
 /// fallbacks when `rg` is absent.
+///
+/// The search walks every PATH directory, so the answer is reused for a minute.
 #[must_use]
 pub fn shell_search_tool_readback() -> String {
+    const REUSE_FOR: Duration = Duration::from_mins(1);
+    static LAST: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((read_at, readback)) = last.as_ref()
+        && read_at.elapsed() < REUSE_FOR
+    {
+        return readback.clone();
+    }
+    let readback = read_shell_search_tools();
+    *last = Some((Instant::now(), readback.clone()));
+    readback
+}
+
+fn read_shell_search_tools() -> String {
     #[cfg(windows)]
     {
         let env = child_base_environment();

@@ -982,7 +982,6 @@ async fn run_stdio(
     tracing::info!(
         code = "MCP_DAEMON_LIFECYCLE_READY",
         run_current_path = %lifecycle_paths.run_current_path,
-        tool_last_path = %lifecycle_paths.tool_last_path,
         tool_events_path = %lifecycle_paths.tool_events_path,
         exit_events_path = %lifecycle_paths.exit_events_path,
         "daemon lifecycle ledger ready"

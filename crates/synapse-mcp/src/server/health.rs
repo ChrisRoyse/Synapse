@@ -1,9 +1,7 @@
-use super::{BTreeMap, ErrorData, Health, SubsystemHealth, SynapseService};
-use rmcp::model::Tool;
+use super::{BTreeMap, Health, SubsystemHealth, SynapseService};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest as _, Sha256};
 use synapse_action::BackendResolutionPolicy;
 use synapse_core::{Backend, ChromeBridgeDetail};
 
@@ -184,7 +182,10 @@ impl SynapseService {
     }
 
     fn public_tool_registry_health(&self) -> SubsystemHealth {
-        match self.public_tool_registry_snapshot() {
+        match self
+            .tool_surface()
+            .and_then(|surface| surface.public_registry.as_ref().map_err(Clone::clone))
+        {
             Ok(snapshot) => {
                 let missing_count = snapshot.registered_tools_missing.len();
                 let status = if missing_count == 0 {
@@ -215,7 +216,10 @@ impl SynapseService {
     }
 
     fn facade_contract_health(&self) -> SubsystemHealth {
-        match Self::facade_contract_snapshot() {
+        match self
+            .tool_surface()
+            .and_then(|surface| surface.facade_contract.as_ref().map_err(Clone::clone))
+        {
             Ok(snapshot) => {
                 let invalid_count = snapshot.missing_contract_tool_names.len()
                     + snapshot.unknown_contract_tool_names.len()
@@ -274,75 +278,33 @@ impl SynapseService {
         }
     }
 
+    /// Report the *exact* tool surface the client is served: the same shared view
+    /// `tools/list` returns for the session, so the two cannot drift (issue #1612).
     fn tool_surface_fingerprint(&self, session_id: Option<&str>) -> ToolSurfaceFingerprint {
-        let mut tools = match self.health_tool_surface(session_id) {
-            Ok(tools) => tools,
-            Err(error) => {
-                tracing::error!(
-                    code = "MCP_TOOL_SURFACE_HEALTH_READ_FAILED",
-                    session_id,
-                    error = ?error,
-                    "failed to resolve MCP health tool surface"
-                );
-                return ToolSurfaceFingerprint {
-                    names: Vec::new(),
-                    sha256: "TOOL_SURFACE_HEALTH_READ_FAILED".to_owned(),
-                    error: Some(format!(
-                        "failed to resolve MCP health tool surface: {error}"
-                    )),
-                };
-            }
-        };
-        tools.sort_by(|left, right| left.name.cmp(&right.name));
-        let names = tools
-            .iter()
-            .map(|tool| tool.name.to_string())
-            .collect::<Vec<_>>();
-        let canonical = serde_json::json!({
-            "mcp_surface": "tools/list",
-            "tools": tools,
+        let read = self.session_surface(session_id).and_then(|(_, view)| {
+            let mut names = view.names.clone();
+            names.sort();
+            Ok(ToolSurfaceFingerprint {
+                names,
+                sha256: view.fingerprint()?,
+                error: None,
+            })
         });
-        let bytes = match canonical_json_bytes(canonical) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::error!(
-                    code = "MCP_TOOL_SURFACE_FINGERPRINT_SERIALIZE_FAILED",
-                    %error,
-                    "sanitized MCP tool surface failed to serialize for health fingerprinting"
-                );
-                return ToolSurfaceFingerprint {
-                    names,
-                    sha256: "TOOL_SURFACE_FINGERPRINT_ERROR".to_owned(),
-                    error: Some(format!(
-                        "sanitized MCP tool surface failed to serialize for health fingerprinting: {error}"
-                    )),
-                };
+        read.unwrap_or_else(|error| {
+            tracing::error!(
+                code = "MCP_TOOL_SURFACE_HEALTH_READ_FAILED",
+                session_id,
+                error = ?error,
+                "failed to resolve MCP health tool surface"
+            );
+            ToolSurfaceFingerprint {
+                names: Vec::new(),
+                sha256: "TOOL_SURFACE_HEALTH_READ_FAILED".to_owned(),
+                error: Some(format!(
+                    "failed to resolve MCP health tool surface: {error}"
+                )),
             }
-        };
-        let mut hasher = Sha256::new();
-        hasher.update(bytes);
-        ToolSurfaceFingerprint {
-            names,
-            sha256: hex_lower(&hasher.finalize()),
-            error: None,
-        }
-    }
-
-    /// Report the *exact* tool surface the client is served.
-    ///
-    /// Health's `tool_names`/`tool_count`/`tool_surface_sha256` must mirror what
-    /// `tools/list` actually returns for the same session, or health lies about
-    /// the surface. The served surface (see `ServerHandler::list_tools`) is
-    /// `tools_for_session_profile(session_id)` for every session — including the
-    /// unscoped stdio/admin case where `session_id` is `None` and the full
-    /// break-glass surface (raw `act_*` primitives such as `act_run_shell_status`
-    /// included) is served. Deriving health from that single source of truth
-    /// makes the two surfaces identical by construction, closing the drift class
-    /// where a hand-maintained parallel list (previously a `public_tool_names`
-    /// filter for the `None` case) silently diverged from what was served
-    /// (issue #1612).
-    fn health_tool_surface(&self, session_id: Option<&str>) -> Result<Vec<Tool>, ErrorData> {
-        self.tools_for_session_profile(session_id)
+        })
     }
 
     fn storage_health(&self) -> SubsystemHealth {
@@ -863,7 +825,7 @@ fn compact_chrome_bridge_detail(detail: ChromeBridgeDetail) -> ChromeBridgeDetai
     }
 }
 
-fn canonical_json_bytes(value: Value) -> serde_json::Result<Vec<u8>> {
+pub(super) fn canonical_json_bytes(value: Value) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&canonical_json_value(value))
 }
 
@@ -881,15 +843,6 @@ fn canonical_json_value(value: Value) -> Value {
         }
         scalar => scalar,
     }
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
 }
 
 fn backend_resolution_health(

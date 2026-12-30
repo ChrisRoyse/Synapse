@@ -1068,9 +1068,9 @@ impl SynapseService {
                     "initialize a session, set profile=browser_debugger with a reason, then retry",
                 )
             })?;
-        let snapshot = self.tool_profile_snapshot(Some(&session_id))?;
+        let profile = self.session_tool_profile(Some(&session_id))?;
         if matches!(
-            snapshot.profile,
+            profile,
             ToolProfileKind::BrowserDebugger
                 | ToolProfileKind::BreakGlass
                 | ToolProfileKind::FullCapability
@@ -1078,19 +1078,20 @@ impl SynapseService {
         {
             return Ok(());
         }
+        let snapshot = self.tool_profile_snapshot(Some(&session_id))?;
         let error = ErrorData::new(
             ErrorCode(-32099),
             format!(
                 "browser_debugger operation={} requires profile=browser_debugger for session {session_id}; current profile={}",
                 operation.as_str(),
-                snapshot.profile.as_str()
+                profile.as_str()
             ),
             Some(json!({
                 "code": error_codes::TOOL_PROFILE_POLICY_DENIED,
                 "tool": BROWSER_DEBUGGER_TOOL,
                 "operation": operation.as_str(),
                 "session_id": &session_id,
-                "profile": snapshot.profile.as_str(),
+                "profile": profile.as_str(),
                 "profile_label": snapshot.profile_label,
                 "source_of_truth": "CF_SESSIONS mcp/tool-profile/v1/<session_id> profile row",
                 "policy_row": &snapshot.policy_row,
@@ -1103,7 +1104,7 @@ impl SynapseService {
             tool = BROWSER_DEBUGGER_TOOL,
             operation = operation.as_str(),
             session_id = %session_id,
-            profile = snapshot.profile.as_str(),
+            profile = profile.as_str(),
             "browser_debugger facade denied operation because session profile is not browser_debugger"
         );
         self.command_audit_final(
@@ -1126,7 +1127,7 @@ impl SynapseService {
                     "source_of_truth": "CF_ACTION_LOG command_audit row",
                     "denied_tool": BROWSER_DEBUGGER_TOOL,
                     "denied_operation": operation.as_str(),
-                    "profile": snapshot.profile.as_str(),
+                    "profile": profile.as_str(),
                 }),
                 "error",
             )

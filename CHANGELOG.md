@@ -12,6 +12,15 @@
 
 ## Unreleased
 
+- Simple calls take about 5 ms in the daemon instead of about 115 ms, and agents
+  calling at the same time no longer wait for each other. The tool list is built
+  once instead of several times per call; browser commands and `health` share one
+  process table instead of rescanning it. The call log is still written before a
+  call returns, so a crash loses nothing, but it is forced to disk in the
+  background within about 0.3 s: a power cut can lose that much of the log.
+  `daemon-tool-last.json` is gone; the log itself is used after a crash.
+- Removed the unused scripts `run-daemon-with-secrets.ps1`,
+  `local-model-openai-chat.py` and `start-local-model-endpoint.ps1`.
 - Removed the agent fleet: `agent`, `task`, `workspace`, `approval`, `escalation`,
   `cost` and `model`, local-model agents, transcripts, notifications and terminal
   capture, plus `--mode local-agent` and `--mode approval-protocol`. The emergency

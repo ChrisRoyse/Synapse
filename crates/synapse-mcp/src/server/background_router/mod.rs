@@ -8001,7 +8001,7 @@ fn target_act_focus_window_preflight(
     session_id: &str,
     target: &SessionTarget,
 ) -> Result<(), ErrorData> {
-    let profile = service.tool_profile_snapshot(Some(session_id))?.profile;
+    let profile = service.session_tool_profile(Some(session_id))?;
     target_act_focus_window_profile_preflight(session_id, profile)?;
     if service
         .target_claim_for_session(session_id, target)?

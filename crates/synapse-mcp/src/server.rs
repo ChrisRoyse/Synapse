@@ -202,6 +202,7 @@ mod session_tools;
 pub(crate) mod target_claims;
 mod target_policy;
 mod tool_profiles;
+mod tool_surface;
 pub(crate) mod url_redaction;
 
 use session_registry::{SessionRegistry, SharedSessionRegistry};

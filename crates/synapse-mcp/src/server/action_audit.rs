@@ -566,10 +566,7 @@ impl SynapseService {
         let lease = synapse_action::lease::status();
         let caller_is_owner =
             session_id.is_some() && lease.owner_session_id.as_deref() == session_id;
-        let profile = self
-            .tool_profile_snapshot(session_id)
-            .ok()
-            .map(|snapshot| snapshot.profile);
+        let profile = self.session_tool_profile(session_id).ok();
         let policy_label = profile.map_or("unknown", super::tool_profiles::ToolProfileKind::as_str);
         let policy_allows_foreground =
             profile.is_some_and(super::tool_profiles::ToolProfileKind::allows_foreground_tier);

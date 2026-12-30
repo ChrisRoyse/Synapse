@@ -14,7 +14,10 @@ use synapse_action::lease;
 use synapse_core::error_codes;
 use synapse_storage::cf;
 
-use super::{Json, Parameters, SynapseService, empty_input_schema, mcp_error, tool, tool_router};
+use super::{
+    Json, Parameters, SynapseService, empty_input_schema, mcp_error, tool, tool_router,
+    tool_surface::SurfaceView,
+};
 
 const TOOL_PROFILE_PREFIX: &str = "mcp/tool-profile/v1/";
 const TOOL_PROFILE_SOURCE_OF_TRUTH: &str = "CF_SESSIONS mcp/tool-profile/v1/<session_id>";
@@ -1201,7 +1204,15 @@ impl ToolProfileKind {
         }
     }
 
-    fn is_visible(self, tool_name: &str) -> bool {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::NormalAgent,
+        Self::BrowserControl,
+        Self::BrowserDebugger,
+        Self::BreakGlass,
+        Self::FullCapability,
+    ];
+
+    pub(super) fn is_visible(self, tool_name: &str) -> bool {
         match self {
             Self::BreakGlass | Self::FullCapability => PUBLIC_TOOL_NAMES.contains(&tool_name),
             Self::NormalAgent => {
@@ -2092,24 +2103,43 @@ impl SynapseService {
         &self,
         session_id: Option<&str>,
     ) -> Result<Vec<Tool>, ErrorData> {
-        let snapshot = self.tool_profile_snapshot(session_id)?;
-        let mut tools = self.full_sanitized_tools();
-        if session_id.is_some() {
-            tools.retain(|tool| snapshot.profile.is_visible(tool.name.as_ref()));
+        Ok(self.session_surface(session_id)?.1.tools.clone())
+    }
+
+    /// The caller's profile and what it is served: all that most callers need, and
+    /// far cheaper than [`Self::tool_profile_snapshot`].
+    pub(crate) fn session_surface(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<(ToolProfileKind, &'static SurfaceView), ErrorData> {
+        let surface = self.tool_surface()?;
+        match session_id {
+            Some(session_id) => {
+                let profile = self
+                    .ensure_tool_profile_assignment(session_id)?
+                    .record
+                    .profile;
+                Ok((profile, surface.view(Some(profile))?))
+            }
+            None => Ok((ToolProfileKind::BreakGlass, surface.view(None)?)),
         }
-        sort_tools_for_profile(&mut tools, snapshot.profile);
-        Ok(tools)
+    }
+
+    pub(crate) fn session_tool_profile(
+        &self,
+        session_id: Option<&str>,
+    ) -> Result<ToolProfileKind, ErrorData> {
+        Ok(self.session_surface(session_id)?.0)
     }
 
     pub(crate) fn tool_profile_snapshot(
         &self,
         session_id: Option<&str>,
     ) -> Result<ToolProfileSnapshot, ErrorData> {
-        let full_tool_names = self.full_tool_names();
-        let implementation_tool_count = full_tool_names.len();
-        let public_tool_registry = public_tool_registry_snapshot_for(&full_tool_names)?;
-        let facade_contract =
-            facade_contract_snapshot_for(&public_tool_registry.public_tool_names)?;
+        let surface = self.tool_surface()?;
+        let implementation_tool_count = surface.full_names.len();
+        let public_tool_registry = surface.public_registry.clone()?;
+        let facade_contract = surface.facade_contract.clone()?;
         let (profile, source, policy_row) = match session_id {
             Some(session_id) => {
                 let row = self.ensure_tool_profile_assignment(session_id)?;
@@ -2121,13 +2151,10 @@ impl SynapseService {
                 None,
             ),
         };
-        let visible_tool_names = if session_id.is_some() {
-            visible_tool_names_for_profile(profile, &full_tool_names)
-        } else {
-            full_tool_names
-        };
-        let visible_tool_sha256 = sha256_json_hex(&visible_tool_names)?;
-        let denied_break_glass_tools = denied_break_glass_tools(&visible_tool_names);
+        let view = surface.view(session_id.map(|_| profile))?;
+        let visible_tool_names = view.names.clone();
+        let visible_tool_sha256 = view.names_sha256.clone();
+        let denied_break_glass_tools = view.denied_break_glass_tools.clone();
         let hidden_tool_routes = hidden_tool_capability_routes(&visible_tool_names);
         let codex_client_surface =
             codex_client_surface_snapshot(&public_tool_registry.public_tool_names);
@@ -2152,16 +2179,6 @@ impl SynapseService {
         })
     }
 
-    pub(crate) fn public_tool_registry_snapshot(
-        &self,
-    ) -> Result<PublicToolRegistrySnapshot, ErrorData> {
-        public_tool_registry_snapshot_for(&self.full_tool_names())
-    }
-
-    pub(crate) fn facade_contract_snapshot() -> Result<FacadeContractSnapshot, ErrorData> {
-        facade_contract_snapshot_for(&public_tool_names())
-    }
-
     pub(crate) fn admit_tool_call_for_profile(
         &self,
         tool_name: &str,
@@ -2170,16 +2187,15 @@ impl SynapseService {
         let Some(session_id) = session_id else {
             return Ok(());
         };
-        let full_tool_names = self.full_tool_names();
-        if !full_tool_names.iter().any(|name| name == tool_name) {
+        let surface = self.tool_surface()?;
+        if !surface.full_names.iter().any(|name| name == tool_name) {
             return Ok(());
         }
         let row = self.ensure_tool_profile_assignment(session_id)?;
         if row.record.profile.is_visible(tool_name) {
             return Ok(());
         }
-        let visible_tool_names =
-            visible_tool_names_for_profile(row.record.profile, &full_tool_names);
+        let visible_tool_names = &surface.view(Some(row.record.profile))?.names;
         let capability_route = hidden_tool_capability_route(tool_name);
         let error = ErrorData::new(
             ErrorCode(-32099),
@@ -2262,11 +2278,10 @@ impl SynapseService {
         &self,
         record: &ToolProfileAssignment,
     ) -> Result<bool, ErrorData> {
-        let full_tool_names = self.full_tool_names();
-        let allowed_tool_names = visible_tool_names_for_profile(record.profile, &full_tool_names);
-        Ok(record.allowed_tool_count == allowed_tool_names.len()
-            && record.allowed_tool_sha256 == sha256_json_hex(&allowed_tool_names)?
-            && record.denied_break_glass_tools == denied_break_glass_tools(&allowed_tool_names))
+        let view = self.tool_surface()?.view(Some(record.profile))?;
+        Ok(record.allowed_tool_count == view.names.len()
+            && record.allowed_tool_sha256 == view.names_sha256
+            && record.denied_break_glass_tools == view.denied_break_glass_tools)
     }
 
     pub(super) fn read_tool_profile_assignment(
@@ -2330,9 +2345,7 @@ impl SynapseService {
         reason: Option<String>,
         set_by_session_id: Option<String>,
     ) -> Result<ToolProfileRowReadback, ErrorData> {
-        let full_tool_names = self.full_tool_names();
-        let allowed_tool_names = visible_tool_names_for_profile(profile, &full_tool_names);
-        let allowed_tool_sha256 = sha256_json_hex(&allowed_tool_names)?;
+        let view = self.tool_surface()?.view(Some(profile))?;
         let record = ToolProfileAssignment {
             schema_version: TOOL_PROFILE_SCHEMA_VERSION,
             row_kind: TOOL_PROFILE_ROW_KIND.to_owned(),
@@ -2342,9 +2355,9 @@ impl SynapseService {
             reason,
             set_by_session_id,
             stored_at_unix_ms: unix_ms_now(),
-            allowed_tool_count: allowed_tool_names.len(),
-            allowed_tool_sha256,
-            denied_break_glass_tools: denied_break_glass_tools(&allowed_tool_names),
+            allowed_tool_count: view.names.len(),
+            allowed_tool_sha256: view.names_sha256.clone(),
+            denied_break_glass_tools: view.denied_break_glass_tools.clone(),
         };
         let encoded = synapse_storage::encode_json(&record).map_err(|error| {
             mcp_error(
@@ -2460,20 +2473,6 @@ impl SynapseService {
         );
         Ok((row_existed_before, row_existed_before && !row_exists_after))
     }
-
-    pub(crate) fn full_sanitized_tools(&self) -> Vec<Tool> {
-        super::schema_sanitize::sanitize_tools(self.tool_router.list_all())
-    }
-
-    fn full_tool_names(&self) -> Vec<String> {
-        let mut names = self
-            .full_sanitized_tools()
-            .into_iter()
-            .map(|tool| tool.name.to_string())
-            .collect::<Vec<_>>();
-        names.sort();
-        names
-    }
 }
 
 fn validate_profile_set_policy(
@@ -2576,7 +2575,7 @@ fn profile_facade_error(
     )
 }
 
-fn visible_tool_names_for_profile(
+pub(super) fn visible_tool_names_for_profile(
     profile: ToolProfileKind,
     full_tool_names: &[String],
 ) -> Vec<String> {
@@ -2593,7 +2592,7 @@ fn visible_tool_names_for_profile(
     names
 }
 
-fn denied_break_glass_tools(visible_tool_names: &[String]) -> Vec<String> {
+pub(super) fn denied_break_glass_tools(visible_tool_names: &[String]) -> Vec<String> {
     let visible = visible_tool_names
         .iter()
         .map(String::as_str)
@@ -2832,7 +2831,7 @@ fn public_tool_names() -> Vec<String> {
         .collect()
 }
 
-fn public_tool_registry_snapshot_for(
+pub(super) fn public_tool_registry_snapshot_for(
     full_tool_names: &[String],
 ) -> Result<PublicToolRegistrySnapshot, ErrorData> {
     let public_tool_names = public_tool_names();
@@ -2926,7 +2925,7 @@ fn public_tool_registry_error(
     )
 }
 
-fn facade_contract_snapshot_for(
+pub(super) fn facade_contract_snapshot_for(
     public_tool_names: &[String],
 ) -> Result<FacadeContractSnapshot, ErrorData> {
     let validation = validate_facade_contracts(public_tool_names, FACADE_TOOL_CONTRACTS)?;
@@ -3145,7 +3144,7 @@ fn facade_contract_error(
     )
 }
 
-fn sort_tools_for_profile(tools: &mut [Tool], profile: ToolProfileKind) {
+pub(super) fn sort_tools_for_profile(tools: &mut [Tool], profile: ToolProfileKind) {
     tools.sort_by(|left, right| {
         let left_name = left.name.as_ref();
         let right_name = right.name.as_ref();
@@ -3709,7 +3708,7 @@ fn json_pointer_string_array(value: &Value, pointer: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn sha256_json_hex<T: Serialize>(value: &T) -> Result<String, ErrorData> {
+pub(super) fn sha256_json_hex<T: Serialize>(value: &T) -> Result<String, ErrorData> {
     let bytes = serde_json::to_vec(value).map_err(|error| {
         mcp_error(
             error_codes::TOOL_INTERNAL_ERROR,
@@ -3725,7 +3724,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("sha256:{}", hex_lower(&hasher.finalize()))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+pub(super) fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         use std::fmt::Write as _;
