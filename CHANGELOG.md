@@ -17,6 +17,8 @@
   to that browser, so another program on 9222 is never mistaken for it (#2286).
 - Chrome Bridge build: clicks and hovers in hidden tabs no longer wait
   0.4-1 s for Chrome to draw the page (#2291).
+- Browser commands are no longer refused as "extension is stale" for a few seconds when
+  Chrome happens to be saving its settings file.
 - `subscribe` with a `subscription_id` reads the events since the last read. `wait_ms`
   waits for one, `cancel` ends the subscription (#2290).
 - Object detection runs for pixel-only profiles such as games, and elsewhere only when

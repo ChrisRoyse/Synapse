@@ -781,19 +781,22 @@ fn scan_chrome_profiles_uncached() -> ChromeProfileScan {
         let mut profile_installed = false;
         let mut runtime_by_id: HashMap<String, ChromeExtensionRuntimeState> = HashMap::new();
         for (pref_file, pref_path) in profile_pref_paths {
-            let Ok(raw) = std::fs::read_to_string(&pref_path) else {
-                preference_read_error_count += 1;
-                continue;
-            };
-            let Ok(pref) = serde_json::from_str::<Value>(&raw) else {
-                parse_error_count += 1;
-                self_profile_surfaces.push(format!(
-                    "profile={profile} pref={pref_file} parse_error=true"
-                ));
-                external_profile_surfaces.push(format!(
-                    "profile={profile} pref={pref_file} parse_error=true"
-                ));
-                continue;
+            let pref = match read_chrome_json(&pref_path) {
+                Ok(pref) => pref,
+                Err(ChromeJsonError::Read) => {
+                    preference_read_error_count += 1;
+                    continue;
+                }
+                Err(ChromeJsonError::Parse) => {
+                    parse_error_count += 1;
+                    self_profile_surfaces.push(format!(
+                        "profile={profile} pref={pref_file} parse_error=true"
+                    ));
+                    external_profile_surfaces.push(format!(
+                        "profile={profile} pref={pref_file} parse_error=true"
+                    ));
+                    continue;
+                }
             };
             if let Some(setting) = pref
                 .get("extensions")
@@ -1024,11 +1027,32 @@ fn scan_chrome_profiles_uncached() -> ChromeProfileScan {
     }
 }
 
+enum ChromeJsonError {
+    Read,
+    Parse,
+}
+
+/// Reads one of Chrome's settings files. Chrome replaces them while it runs, and for a
+/// moment the file is missing, locked or incomplete. Reading that as "the extension is not
+/// installed" refused every browser command for the next seconds, so look again first.
+fn read_chrome_json(path: &std::path::Path) -> Result<Value, ChromeJsonError> {
+    const ATTEMPTS: u32 = 10;
+    let mut attempt = 1;
+    loop {
+        let result = match std::fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str(&raw).map_err(|_error| ChromeJsonError::Parse),
+            Err(_error) => Err(ChromeJsonError::Read),
+        };
+        if result.is_ok() || attempt == ATTEMPTS {
+            return result;
+        }
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn chrome_active_profile_candidates(user_data_root: &std::path::Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read_to_string(user_data_root.join("Local State")) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(parsed) = read_chrome_json(&user_data_root.join("Local State")) else {
         return Vec::new();
     };
     let mut candidates = Vec::new();

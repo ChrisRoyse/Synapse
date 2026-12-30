@@ -44,3 +44,14 @@ beyond measuring; the causes were found by timing each stage.
 - Call journal: no `health` lines, window recorded once.
 - Linux build (Ubuntu host, own port, database and browser): health, session and shell
   work; browser tools answer `A11Y_NOT_AVAILABLE`, as in the original port.
+
+## Found by the final check: browser commands refused while Chrome saves
+
+Two agents could not open a tab: `CHROME_BRIDGE_EXTENSION_STALE`,
+`active_profile_extension_path_missing`. Chrome had replaced its `Local State` file
+26 ms before the first refusal. With that file unreadable and the extension in two
+profiles, the scan could not tell which profile was active, and kept that answer for 5 s.
+
+Reproduced on isolated daemons with the file blocked for 0.1 s at a time: the old program
+lost the extension in 19 of 19 readings, the fixed one in 0 of 40. Blocking `Secure
+Preferences` instead did not cause it.
