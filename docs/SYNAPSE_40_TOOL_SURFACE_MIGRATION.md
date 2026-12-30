@@ -188,7 +188,7 @@ The historical audit saw 152 live visible tools. The historical exact-plus-prefi
 | `browser_content`, `browser_locate`, `browser_inspect`, `browser_aria_snapshot` | `browser_dom operation=content/locate/inspect/aria_snapshot` | Condensed. |
 | `browser_frames`, `browser_scroll_into_view`, `browser_set_content` | `browser_dom`, `browser_wait`, or advanced browser-control profile route | Removed from normal public surface as direct implementation seams. |
 | `browser_wait_for`, `browser_assert` | `browser_wait operation=for_condition` | Condensed. |
-| `browser_batch` | Use ordered calls to `browser_tabs`, `browser_nav`, `browser_dom`, `browser_form`, `browser_wait`, `browser_capture` | Removed from normal public surface to avoid ambiguous multi-side-effect batches. |
+| `browser_batch` | `steps` | Replaced by `steps`, which runs any public tools in order and stops at the first failure. |
 | `browser_clock`, `browser_page_events` | `browser_wait operation=for_condition`, `audit operation=command_query`, or advanced browser-control profile route | Removed from normal public surface. |
 | `browser_set_value`, `browser_fill_form` | `browser_form operation=set_value/fill` | Condensed. |
 | `browser_screenshot` | `browser_capture operation=screenshot` | Condensed. |

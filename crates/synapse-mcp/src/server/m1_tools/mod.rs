@@ -214,6 +214,7 @@ enum TargetOperation {
     Status,
     Adopt,
     Release,
+    Settle,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -325,6 +326,9 @@ struct TargetParams {
     process_name_contains: Option<String>,
     #[serde(default)]
     exclude_minimized: bool,
+    /// `operation=settle`: what to watch and for how long. Optional.
+    #[serde(default)]
+    settle: Option<super::settle::SettleParams>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -344,6 +348,8 @@ struct TargetFacadeResponse {
     adopted: Option<TargetClaimAdoptResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     released: Option<TargetReleaseResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settle: Option<super::settle::SettleReport>,
 }
 
 #[tool_router(router = m1_tool_router, vis = "pub(super)")]
@@ -1302,7 +1308,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "Public target facade. operation=get reads this MCP session's active target; operation=list passively lists live top-level windows; operation=set/clear update this session target; operation=claim/status/adopt/release wraps advisory target ownership leases. All operations use strict enum routing and return/name the physical source of truth."
+        description = "Public target facade. operation=get reads this MCP session's active target; operation=list passively lists live top-level windows; operation=set/clear update this session target; operation=claim/status/adopt/release wraps advisory target ownership leases; operation=settle waits until the target tab or window stops changing and returns what changed (settled=false and timed_out=true if it never did). All operations use strict enum routing and return/name the physical source of truth."
     )]
     pub async fn target(
         &self,
@@ -1310,6 +1316,14 @@ impl SynapseService {
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<TargetFacadeResponse>, ErrorData> {
         let params = params.0;
+        if params.settle.is_some() && params.operation != TargetOperation::Settle {
+            return Err(target_facade_error(
+                params.operation,
+                "target settle is only valid with operation=settle",
+                "use operation=settle, or remove settle",
+                "settle",
+            ));
+        }
         tracing::info!(
             code = "MCP_TOOL_INVOCATION",
             kind = "target",
@@ -1421,6 +1435,17 @@ impl SynapseService {
                     .await?
                     .0;
                 TargetFacadeResponse::released(released)
+            }
+            TargetOperation::Settle => {
+                validate_target_get_params(&params)?;
+                let session_id = require_target_session_id(&request_context)?;
+                let report = self
+                    .settle(&params.settle.unwrap_or_default(), &session_id, None)
+                    .await?;
+                TargetFacadeResponse {
+                    settle: Some(report),
+                    ..TargetFacadeResponse::base(TargetOperation::Settle)
+                }
             }
         };
         Ok(Json(response))
@@ -1635,6 +1660,30 @@ impl SynapseService {
             }
         }
         Ok(None)
+    }
+
+    /// The accessibility tree and title of a window, on the user's desktop or on one of
+    /// this session's hidden desktops. Blocking.
+    pub(super) fn window_tree_for_settle(
+        &self,
+        session_id: &str,
+        hwnd: i64,
+        depth: u32,
+    ) -> Result<(synapse_core::AccessibleSubtree, String), ErrorData> {
+        let error = match synapse_a11y::foreground_context(hwnd).and_then(|context| {
+            synapse_a11y::snapshot_window_from_hwnd(hwnd, depth)
+                .map(|tree| (tree, context.window_title))
+        }) {
+            Ok(read) => return Ok(read),
+            Err(error) => mcp_error(
+                error.code(),
+                format!("settle could not read window {hwnd:#x}: {error}"),
+            ),
+        };
+        match self.hidden_desktop_snapshot_for_session(session_id, hwnd, depth, error.clone())? {
+            Some(snapshot) => Ok((snapshot.tree, snapshot.context.window_title)),
+            None => Err(error),
+        }
     }
 
     fn hidden_desktop_snapshot_for_session(
@@ -16570,6 +16619,7 @@ impl TargetFacadeResponse {
             claim_status: None,
             adopted: None,
             released: None,
+            settle: None,
         }
     }
 
@@ -16626,6 +16676,7 @@ fn target_operation_name(operation: TargetOperation) -> &'static str {
         TargetOperation::Status => "status",
         TargetOperation::Adopt => "adopt",
         TargetOperation::Release => "release",
+        TargetOperation::Settle => "settle",
     }
 }
 

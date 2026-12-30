@@ -516,7 +516,7 @@ fn tool_operation_from_arguments(
     }
 }
 
-fn normalize_tool_error(tool_name: &str, error: ErrorData) -> ErrorData {
+pub(super) fn normalize_tool_error(tool_name: &str, error: ErrorData) -> ErrorData {
     if error.data.is_none() && error.message == "tool not found" {
         return mcp_error(
             synapse_core::error_codes::TOOL_NOT_FOUND,

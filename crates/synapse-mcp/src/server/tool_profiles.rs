@@ -65,6 +65,7 @@ pub(crate) const PUBLIC_TOOL_NAMES: &[&str] = &[
     "privacy",
     "setup",
     "telemetry",
+    "steps",
 ];
 
 const PUBLIC_TOOL_IMPLEMENTATION_DENYLIST: &[&str] = &[
@@ -134,6 +135,20 @@ pub(crate) const FLAT_FACADE_OPERATION_ENUM: &str =
     "(none: single-purpose tool, no operation param)";
 
 const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
+    facade_contract(
+        "steps",
+        FLAT_FACADE_OPERATION_ENUM,
+        "each step's own tool result",
+        &[op(
+            "run",
+            true,
+            false,
+            "each step's own source of truth, through the same router as a standalone call",
+            Some("per-step result, error or skipped status"),
+            error_codes::TOOL_PARAMS_INVALID,
+            "correct the step named in the error; no step runs until all of them are valid",
+        )],
+    ),
     facade_contract(
         "health",
         FLAT_FACADE_OPERATION_ENUM,
@@ -335,6 +350,15 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
                 Some("target claim registry readback + owner session teardown readback"),
                 error_codes::TARGET_CLAIM_NOT_FOUND,
                 "read target operation=status, then pass a current owner_session_id",
+            ),
+            op(
+                "settle",
+                false,
+                true,
+                "repeated tab text and control readback, or window accessibility tree readback",
+                None,
+                error_codes::TARGET_NOT_SET,
+                "pass settle.target or set this session's target, then retry",
             ),
             op(
                 "release",

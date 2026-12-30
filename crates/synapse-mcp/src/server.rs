@@ -164,7 +164,6 @@ mod audit_context;
 mod audit_facade;
 mod background_router;
 mod browser_assert;
-mod browser_batch;
 mod browser_clock_events;
 mod browser_dialog;
 mod browser_dnd;
@@ -199,6 +198,8 @@ pub(crate) mod session_continuity;
 pub(crate) mod session_lifecycle;
 pub(crate) mod session_registry;
 mod session_tools;
+mod settle;
+mod steps;
 pub(crate) mod target_claims;
 mod target_policy;
 mod tool_profiles;
@@ -1450,7 +1451,7 @@ impl SynapseService {
             + Self::m3_tool_router()
             + Self::m4_tool_router()
             + Self::background_router_tool_router()
-            + Self::browser_batch_tool_router()
+            + Self::steps_tool_router()
             + Self::capture_gif_tool_router()
             + Self::browser_assert_tool_router()
             + Self::browser_clock_events_tool_router()

@@ -444,6 +444,23 @@ struct AriaSnapshotBuild {
 
 #[tool_router(router = browser_assert_tool_router, vis = "pub(super)")]
 impl SynapseService {
+    /// A tab's controls, for settle-waiting. The caller has already resolved ownership.
+    pub(super) async fn tab_controls(
+        &self,
+        session_id: &str,
+        window_hwnd: i64,
+        cdp_target_id: &str,
+    ) -> Result<BrowserAriaSnapshotResponse, ErrorData> {
+        let params = NormalizedAriaSnapshotParams {
+            root_element_id: None,
+            root_target_id: None,
+            max_nodes: MAX_ARIA_MAX_NODES.min(3_000),
+            max_depth: MAX_ARIA_MAX_DEPTH,
+        };
+        self.browser_aria_snapshot_impl(session_id, window_hwnd, cdp_target_id, &params)
+            .await
+    }
+
     #[tool(
         description = "Public DOM facade for the calling session's owned browser tab. operation=content returns serialized document HTML; operation=locate resolves Playwright-style selectors/ARIA locators; operation=inspect reads a single element's live DOM/form/actionability state; operation=aria_snapshot emits an accessibility tree; operation=text returns the rendered text of the page or one selector in pages (offset/max_chars/next_offset); operation=scroll_until_stable scrolls the real scroll container until lazy content stops growing and reports counts and stop_reason. Each operation requires exactly its matching nested spec object and rejects extra operation specs. Target addressing (cdp_target_id/window_hwnd) may be supplied at the envelope top level as an alias for the selected nested spec's target; a conflicting nested value fails closed. Uses the existing target-scoped Chrome bridge/raw-CDP implementation paths, never activates Chrome, never uses OS foreground input, and never falls back to the human foreground tab."
     )]

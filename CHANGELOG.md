@@ -12,6 +12,14 @@
 
 ## Unreleased
 
+- New tool `steps`: up to 50 tool calls in one request, run in order, stopping at the
+  first failure. Any public tool can be a step; every step is checked before the
+  first one runs, and permissions, ownership and audit are the same as for a
+  standalone call. It replaces the internal `browser_batch`. 26 tools in total.
+- New settle-waiting: `target operation=settle`, or `settle` on a step, returns when
+  a tab or window has stopped changing and reports what changed. If it never
+  settles, the answer says so and names what kept changing. Windows are compared
+  by their controls and text, not by pixels.
 - Simple calls take about 5 ms in the daemon instead of about 115 ms, and agents
   calling at the same time no longer wait for each other. The tool list is built
   once instead of several times per call; browser commands and `health` share one

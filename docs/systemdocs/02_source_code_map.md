@@ -3,7 +3,7 @@
 > **Removed on 2026-12-29:** activity tracking (`timeline`, `episode`, `routine`, `assist`,
 > recorder, demo recording), the agent fleet (`agent`, `task`, `workspace`, `approval`,
 > `escalation`, `cost`, `model`, local agents, notifications, terminal capture) and
-> `reality`, `verification`, `replay`, `hygiene`. The surface is now 25 tools. Passages below
+> `reality`, `verification`, `replay`, `hygiene`. The surface is now 26 tools. Passages below
 > that describe those features are historical.
 
 **Source files covered:** entire workspace tree across 14 crates plus top-level non-Rust components; key `lib.rs`/`main.rs`/`server.rs` and module-root files of each crate read in detail; one-line descriptions for remaining files derived from module names, doc-comments, and key declarations.

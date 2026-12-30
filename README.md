@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows" alt="Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust-CE412B?style=for-the-badge&logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/protocol-MCP-7C3AED?style=for-the-badge" alt="MCP">
-  <img src="https://img.shields.io/badge/MCP%20tools-25-0ea5e9?style=for-the-badge" alt="25 MCP tools">
+  <img src="https://img.shields.io/badge/MCP%20tools-26-0ea5e9?style=for-the-badge" alt="26 MCP tools">
 </p>
 
 <p align="center">
@@ -142,10 +142,10 @@ and local process control.
 
 ## What you can do with it
 
-Synapse exposes **25 focused MCP tools** — a small, clean facade surface where every tool
+Synapse exposes **26 focused MCP tools** — a small, clean facade surface where every tool
 takes an explicit `operation`, and every mutating action names the source of truth it
 reads back from. (One tool, the raw browser debugger, is break-glass–gated behind an
-explicit profile switch.) Here's what those 25 tools unlock.
+explicit profile switch.) Here's what those 26 tools unlock.
 
 ### 👁️ It can see — structured perception
 
@@ -191,6 +191,19 @@ one **`act`** facade (`operation=invoke`), which picks the right delivery path p
 Actions don't just *fire* — they **verify**. Every click, keystroke, and value write is
 read back from a separate source of truth (UIA state, CDP DOM, even OCR of the pixels) so
 the agent knows the action *actually landed*, not just that the input was sent.
+
+**Several actions, one call.** `steps` runs a list of ordinary tool calls in order —
+browser, desktop, shell and reads mixed — and stops at the first one that fails, so later
+steps never run on a wrong assumption. Add `settle` to a step to wait until its tab or
+window stops changing and get back exactly what the step changed:
+
+```json
+{ "steps": [
+  { "tool": "browser_form", "arguments": { "operation": "set_value", "…": "…" } },
+  { "tool": "act", "arguments": { "operation": "invoke", "action": { "verb": "click", "role": "button", "name": "Save" } },
+    "settle": { "quiet_ms": 500, "timeout_ms": 10000 } }
+] }
+```
 
 <br clear="all">
 
@@ -543,13 +556,14 @@ subscriptions remain part of the production surface.
 
 ## The full tool surface
 
-The default production surface is **facade-first**: 25 tools, each with a strict `operation`
+The default production surface is **facade-first**: 26 tools, each with a strict `operation`
 enum. Call `tools/list` on the running `synapse-mcp` server for the live registry. At a
 glance:
 
 | Facade | Key operations |
 |---|---|
 | `health` | daemon + subsystem status |
+| `steps` | run up to 50 tool calls in one request, stopping at the first failure |
 | `profile` | `status` · `set` |
 | `session` | `list` |
 | `subscribe` | `events` |
@@ -557,7 +571,7 @@ glance:
 | `find` | `elements` |
 | `read_text` | `text` |
 | `screenshot` | `capture` · `gif` |
-| `target` | `get` · `list` · `set` · `clear` · `claim` · `status` · `adopt` · `release` |
+| `target` | `get` · `list` · `set` · `clear` · `claim` · `status` · `adopt` · `release` · `settle` |
 | `act` | `invoke` · `foreground` |
 | `shell` | `run` · `start` · `status` · `cancel` |
 | `process` | `list` · `launch` · `history` |
