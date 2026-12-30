@@ -7588,7 +7588,7 @@ fn validate_run_shell_params(params: &ActRunShellParams) -> Result<(), ErrorData
                 "reason": "reserved_powershell_variable_assignment",
                 "reserved_variables": SHELL_RESERVED_PS_VARIABLES,
                 "remediation": format!(
-                    "rename the variable (e.g. $calyx_home instead of ${variable}); do not assign to PowerShell automatic variables"
+                    "rename the variable (e.g. $target_home instead of ${variable}); do not assign to PowerShell automatic variables"
                 ),
             }),
         ));

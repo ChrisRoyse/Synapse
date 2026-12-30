@@ -12,6 +12,8 @@
 
 ## Unreleased
 
+- Removed obsolete launcher scripts, their startup-task installer and outdated
+  reports.
 - Removed the browser dashboard and every `/dashboard/*` route. The tray app now
   uses `/tray/state.json` and `/tray/timeline/{pause,resume}`; it and the daemon
   must be updated together.

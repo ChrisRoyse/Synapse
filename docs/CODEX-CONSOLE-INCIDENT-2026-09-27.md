@@ -58,7 +58,7 @@ its owned PID 52656 was stopped. No window watcher or guard is installed.
    be written; they are not evidence of a launched agent.
 3. `health.subsystems.agent_spawn.status` reports `disabled` or `enabled`,
    including in compact health responses. This does not change tool schemas.
-4. `scripts/start-pre-calyx-daemon.ps1` explicitly sets the gate to `0`, ignoring
+4. The daemon launcher used at the time (since removed) explicitly set the gate to `0`, ignoring
    an inherited enabling environment variable. An operator must deliberately
    pass `-EnableAgentSpawn` to this launcher to opt in.
 5. `scripts/install-codex-console-workaround.ps1` patches the npm Codex launcher
@@ -167,8 +167,7 @@ file reads:
 
 Structural checks passed: `cargo fmt --all --check`, `cargo check -p synapse-mcp`,
 and `cargo clippy --workspace --all-targets -- -D warnings`. No test runner was
-invoked. The restored pre-Calyx tree retains historical test sources; this change
-does not add any, and no Calyx workspace exists in the restored tree.
+invoked, and this change adds no test sources.
 
 ## Deployment
 
@@ -180,7 +179,7 @@ After fast compilation/lint feedback, `cargo build --release -p synapse-mcp
 
 The prior binary is recoverable at
 `%LOCALAPPDATA%\synapse\bin\synapse-mcp-before-2266.exe`.
-`SynapseMcpPreCalyx` was re-enabled and started. Independent OS socket/process
+The daemon startup task was re-enabled and started. Independent OS socket/process
 readback and the real MCP health call agree on PID 40400. Health reports storage
 and browser bridge healthy and agent spawning disabled. Both original Codex CLI
 processes and the shared app-server remained alive with their original creation

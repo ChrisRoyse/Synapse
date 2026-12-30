@@ -22,7 +22,7 @@ set -e
 # pushed commit's tree itself, not the working copy, for any test surface:
 # test/bench paths, FSV driver files, #[test]/#[tokio::test]/#[cfg(test)], and
 # [dev-dependencies]/[[test]]/[[bench]] manifest sections. The 2026-09-16
-# pre-Calyx rollback (#2265) silently restored 396 test files because this gate
+# rollback (#2265) silently restored 396 test files because this gate
 # had been rolled back with it.
 d1_gate0() {
   sha="$1"
