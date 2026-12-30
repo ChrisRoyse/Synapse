@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-covered-input-v1";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-covered-input-v2";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -3296,11 +3296,6 @@ async function handleOpenTab(params) {
     // any later await leaves both the mutation-in-flight marker and, once this
     // write completes, the concrete tab owner available to panic cleanup.
     await persistDurableOwnerLedger({ mergeLiveOwners: true });
-    markAgentNavigation(tab.id, {
-      action: "open",
-      requestedUrl: requestedUrl || "about:blank",
-      sessionId: agentSessionId
-    });
     const target = await waitForTabTarget(tab.id, 10000);
     const state = await tabPageState(tab.id, target);
     if (
@@ -4612,11 +4607,6 @@ async function runSetContentScript(tabId, html, waitTimeoutMs) {
 
 async function seedTabForSetContent(selected, waitTimeoutMs, agentSessionId, before, cause) {
   const seedUrl = setContentSeedUrl(selected.tabId);
-  markAgentNavigation(selected.tabId, {
-    action: "setContentSeed",
-    requestedUrl: seedUrl,
-    sessionId: agentSessionId
-  });
   try {
     assertPhysicalMutationAdmission(`chrome.tabs.update:setContentSeed:tab=${selected.tabId}`);
     await quarantineGuardedTabsUpdate(selected.tabId, { url: seedUrl });
@@ -7237,11 +7227,6 @@ async function handleNavigateTab(params) {
   let downloadSeqBefore = null;
   try {
     if (action === "navigate") {
-      markAgentNavigation(selected.tabId, {
-        action,
-        requestedUrl,
-        sessionId: agentSessionId
-      });
       downloadSeqBefore = downloadEventSeq;
       assertPhysicalMutationAdmission(`chrome.tabs.update:navigate:tab=${selected.tabId}`);
       await quarantineGuardedTabsUpdate(selected.tabId, { url: requestedUrl });
@@ -7252,19 +7237,9 @@ async function handleNavigateTab(params) {
         };
       }
     } else if (action === "reload") {
-      markAgentNavigation(selected.tabId, {
-        action,
-        requestedUrl: before.url,
-        sessionId: agentSessionId
-      });
       assertPhysicalMutationAdmission(`chrome.tabs.reload:navigate:tab=${selected.tabId}`);
       await chrome.tabs.reload(selected.tabId, { bypassCache: ignoreCache });
     } else if (action === "back") {
-      markAgentNavigation(selected.tabId, {
-        action,
-        requestedUrl: null,
-        sessionId: agentSessionId
-      });
       assertPhysicalMutationAdmission(`chrome.tabs.goBack:tab=${selected.tabId}`);
       await chrome.tabs.goBack(selected.tabId);
       readbackExpectation = {
@@ -7272,11 +7247,6 @@ async function handleNavigateTab(params) {
         matches: (state) => state.url !== before.url
       };
     } else if (action === "forward") {
-      markAgentNavigation(selected.tabId, {
-        action,
-        requestedUrl: null,
-        sessionId: agentSessionId
-      });
       assertPhysicalMutationAdmission(`chrome.tabs.goForward:tab=${selected.tabId}`);
       await chrome.tabs.goForward(selected.tabId);
       readbackExpectation = {
