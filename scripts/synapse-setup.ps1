@@ -6473,7 +6473,23 @@ if (Test-Path -LiteralPath $ExePath) {
     Info "Backed up old binary -> $backupPath sha256=$backupHash"
 }
 if (-not $SkipBuild) {
-    Copy-Item -LiteralPath $installSourcePath -Destination $ExePath -Force
+    # A scanner can briefly hold the just-stopped binary open. The daemon is down here, so
+    # wait out a short lock instead of dying on the first try; a lasting lock still fails.
+    $installDeadline = (Get-Date).AddSeconds(30)
+    while ($true) {
+        try {
+            Copy-Item -LiteralPath $installSourcePath -Destination $ExePath -Force -ErrorAction Stop
+            break
+        } catch [System.IO.IOException] {
+            $sharingViolation = ($_.Exception.HResult -band 0xFFFF) -in 32, 33
+            if (-not $sharingViolation) { throw }
+            if ((Get-Date) -ge $installDeadline) {
+                Die "SYNAPSE_INSTALL_BINARY_LOCKED path=$ExePath waited_seconds=30 error=$($_.Exception.Message) remediation=close the program holding this file open, then rerun setup; the daemon is stopped until then"
+            }
+            Info "Installed binary is briefly locked by another process; retrying path=$ExePath"
+            Start-Sleep -Milliseconds 500
+        }
+    }
 } else {
     Info "SkipBuild candidate already resides at install path=$ExePath"
 }
