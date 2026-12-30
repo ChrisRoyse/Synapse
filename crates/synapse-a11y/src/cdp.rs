@@ -16,17 +16,14 @@
 
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
     sync::{Mutex, OnceLock},
     time::Duration,
 };
 
 use synapse_core::error_codes;
-use tokio::{net::TcpStream as TokioTcpStream, time::timeout};
 
 pub use synapse_core::{CdpCapability, CdpDiagnostics, CdpStatus};
 
-#[cfg(windows)]
 use crate::{A11yError, A11yResult};
 
 /// Default remote-debugging port probed when no launched port is registered for
@@ -184,65 +181,111 @@ fn ok_diagnostics(process_name: &str, port: u16, checked_ports: Vec<u16>) -> Cdp
     }
 }
 
-/// Synchronous CDP reachability probe.
+/// Finds the debug port the browser process `pid` has open, without connecting to it.
 ///
-/// Used from the perception `platform_input` path so both `observe` and `find`
-/// surface `cdp.status` without an async runtime. Connection-refused on loopback
-/// returns immediately, so the common "no debug port" case costs microseconds,
-/// not the full `connect_timeout`.
+/// Windows lists every listening socket with its owner. Connecting instead costs the
+/// whole timeout on every call, because Windows retries a refused loopback connection
+/// for about two seconds, and would accept another program that happens to hold the port.
 #[must_use]
-pub fn probe_chromium_cdp_blocking(
-    process_name: &str,
-    ports: &[u16],
-    connect_timeout: Duration,
-) -> CdpDiagnostics {
+pub fn probe_chromium_cdp_blocking(process_name: &str, pid: u32, ports: &[u16]) -> CdpDiagnostics {
     if !is_chromium_family(process_name) {
         return CdpDiagnostics::not_chromium(process_name);
     }
-    let mut checked_ports = Vec::new();
-    for port in ports {
-        checked_ports.push(*port);
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), *port);
-        if TcpStream::connect_timeout(&addr, connect_timeout).is_ok() {
-            return ok_diagnostics(process_name, *port, checked_ports);
+    match first_open_port(pid, ports) {
+        Ok(Some(port)) => ok_diagnostics(process_name, port, ports.to_vec()),
+        Ok(None) => CdpDiagnostics::unreachable_with_probe(
+            process_name,
+            error_codes::A11Y_CDP_UNREACHABLE,
+            ports.to_vec(),
+            CDP_UNREACHABLE_DETAIL,
+        ),
+        Err(detail) => {
+            tracing::error!(
+                code = "A11Y_CDP_PORT_LOOKUP_FAILED",
+                pid,
+                detail = %detail,
+                "could not read which debug port the browser has open"
+            );
+            CdpDiagnostics::unreachable_with_probe(
+                process_name,
+                error_codes::A11Y_CDP_UNREACHABLE,
+                ports.to_vec(),
+                format!("could not read which debug port the browser has open: {detail}"),
+            )
         }
     }
-    CdpDiagnostics::unreachable_with_probe(
-        process_name,
-        error_codes::A11Y_CDP_UNREACHABLE,
-        checked_ports,
-        CDP_UNREACHABLE_DETAIL,
-    )
 }
 
-/// Async CDP reachability probe (used by tests and the async attach path).
-pub async fn probe_chromium_cdp(
-    process_name: &str,
-    ports: &[u16],
-    connect_timeout: Duration,
-) -> CdpDiagnostics {
-    if !is_chromium_family(process_name) {
-        return CdpDiagnostics::not_chromium(process_name);
-    }
+/// The first of `ports` on which process `pid` itself listens for loopback connections.
+#[cfg(windows)]
+fn first_open_port(pid: u32, ports: &[u16]) -> Result<Option<u16>, String> {
+    use windows::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+            TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::AF_INET,
+    };
 
-    let mut checked_ports = Vec::new();
-    for port in ports {
-        checked_ports.push(*port);
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), *port);
-        if timeout(connect_timeout, TokioTcpStream::connect(addr))
-            .await
-            .is_ok_and(|result| result.is_ok())
-        {
-            return ok_diagnostics(process_name, *port, checked_ports);
+    const ROWS_AT: usize = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+    const ROW: usize = size_of::<MIB_TCPROW_OWNER_PID>();
+    let mut buffer: Vec<u32> = vec![0; 2048];
+    // The table can grow between the size answer and the next read, so ask a few times.
+    for _ in 0..8 {
+        let mut bytes = u32::try_from(buffer.len() * 4).map_err(|error| error.to_string())?;
+        // SAFETY: `buffer` is writable for `bytes` bytes and aligned for the table's u32 fields.
+        let status = unsafe {
+            GetExtendedTcpTable(
+                Some(buffer.as_mut_ptr().cast()),
+                &raw mut bytes,
+                false,
+                u32::from(AF_INET.0),
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status == ERROR_INSUFFICIENT_BUFFER.0 {
+            buffer.resize(bytes as usize / 4 + 1024, 0);
+            continue;
         }
+        if status != NO_ERROR.0 {
+            return Err(format!("GetExtendedTcpTable returned {status}"));
+        }
+        let count = (buffer[0] as usize).min((buffer.len() * 4 - ROWS_AT) / ROW);
+        let open = (0..count)
+            .map(|index| {
+                // SAFETY: `index < count`, and `count` rows fit inside `buffer`.
+                unsafe {
+                    buffer
+                        .as_ptr()
+                        .byte_add(ROWS_AT + index * ROW)
+                        .cast::<MIB_TCPROW_OWNER_PID>()
+                        .read_unaligned()
+                }
+            })
+            .filter(|row| {
+                row.dwOwningPid == pid
+                    && (row.dwLocalAddr == 0 || row.dwLocalAddr.to_ne_bytes()[0] == 127)
+            })
+            .map(|row| {
+                let port = row.dwLocalPort.to_ne_bytes();
+                u16::from_be_bytes([port[0], port[1]])
+            })
+            .collect::<Vec<_>>();
+        return Ok(ports.iter().copied().find(|port| open.contains(port)));
     }
+    Err("the listening-port table kept growing while it was read".to_owned())
+}
 
-    CdpDiagnostics::unreachable_with_probe(
-        process_name,
-        error_codes::A11Y_CDP_UNREACHABLE,
-        checked_ports,
-        CDP_UNREACHABLE_DETAIL,
-    )
+/// Linux refuses a closed loopback port at once, so asking the port itself is cheap.
+#[cfg(not(windows))]
+fn first_open_port(_pid: u32, ports: &[u16]) -> Result<Option<u16>, String> {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+    Ok(ports.iter().copied().find(|port| {
+        let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), *port);
+        TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok()
+    }))
 }
 
 /// Resolves a reachable CDP endpoint for the browser window `hwnd`.
@@ -256,10 +299,28 @@ pub async fn probe_chromium_cdp(
 pub fn endpoint_for_window(hwnd: i64) -> Option<String> {
     let context = crate::foreground_context(hwnd).ok()?;
     let ports = candidate_ports_for_pid(context.pid);
-    probe_chromium_cdp_blocking(&context.process_name, &ports, Duration::from_millis(250)).endpoint
+    probe_chromium_cdp_blocking(&context.process_name, context.pid, &ports).endpoint
 }
 
-#[cfg(windows)]
+/// A Linux host has no browser windows to look up, so every window id means the one
+/// browser of this host: `SYNAPSE_CDP_ENDPOINT`, or the first configured port that answers.
+#[cfg(not(windows))]
+#[must_use]
+pub fn endpoint_for_window(_hwnd: i64) -> Option<String> {
+    if let Ok(endpoint) = std::env::var("SYNAPSE_CDP_ENDPOINT")
+        && !endpoint.trim().is_empty()
+    {
+        return Some(endpoint.trim().to_owned());
+    }
+    match first_open_port(0, &configured_ports()) {
+        Ok(port) => port.map(endpoint_for_port),
+        Err(detail) => {
+            tracing::error!(code = "A11Y_CDP_PORT_LOOKUP_FAILED", detail = %detail);
+            None
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CdpAttachment {
     pub browser: chromiumoxide::Browser,
@@ -273,7 +334,6 @@ pub struct CdpAttachment {
 ///
 /// Returns `A11Y_CDP_UNREACHABLE` when `chromiumoxide` cannot connect to the
 /// supplied endpoint.
-#[cfg(windows)]
 pub async fn attach_chromiumoxide(endpoint: &str) -> A11yResult<CdpAttachment> {
     let (browser, handler) = chromiumoxide::Browser::connect(endpoint)
         .await
@@ -287,7 +347,6 @@ pub async fn attach_chromiumoxide(endpoint: &str) -> A11yResult<CdpAttachment> {
     })
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct CdpTargetSummary {
     pub target_id: String,
@@ -297,7 +356,6 @@ pub struct CdpTargetSummary {
     pub attached: bool,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct CdpOpenTabResult {
     pub target: CdpTargetSummary,
@@ -305,7 +363,6 @@ pub struct CdpOpenTabResult {
     pub target_count_after: u32,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct CdpCloseTabResult {
     pub target_id: String,
@@ -313,7 +370,6 @@ pub struct CdpCloseTabResult {
     pub target_count_after: u32,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct CdpActivateTabResult {
     pub target_id: String,
@@ -330,7 +386,6 @@ pub struct CdpActivateTabResult {
 ///
 /// Returns `A11Y_CDP_UNREACHABLE` when the endpoint cannot be connected and
 /// `A11Y_CDP_ATTACH_FAILED` when `Target.getTargets` itself fails.
-#[cfg(windows)]
 pub async fn cdp_list_targets(endpoint: &str) -> A11yResult<Vec<CdpTargetSummary>> {
     use futures_util::StreamExt as _;
 
@@ -352,7 +407,6 @@ pub async fn cdp_list_targets(endpoint: &str) -> A11yResult<Vec<CdpTargetSummary
 ///
 /// Returns fail-loud CDP errors when the endpoint is unreachable, the protocol
 /// command fails, or the target does not appear in the target table.
-#[cfg(windows)]
 pub async fn cdp_open_background_tab(endpoint: &str, url: &str) -> A11yResult<CdpOpenTabResult> {
     use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
     use futures_util::StreamExt as _;
@@ -414,7 +468,6 @@ pub async fn cdp_open_background_tab(endpoint: &str, url: &str) -> A11yResult<Cd
 /// Returns fail-loud CDP errors when the endpoint is unreachable, the target was
 /// absent before close, the protocol command fails, or the target remains after
 /// the close command.
-#[cfg(windows)]
 pub async fn cdp_close_target(endpoint: &str, target_id: &str) -> A11yResult<CdpCloseTabResult> {
     use chromiumoxide::cdp::browser_protocol::target::CloseTargetParams;
     use futures_util::StreamExt as _;
@@ -458,7 +511,6 @@ pub async fn cdp_close_target(endpoint: &str, target_id: &str) -> A11yResult<Cdp
 /// `Target.activateTarget` (the CDP-level analogue of selecting the tab). This
 /// is for Synapse-launched automation profiles; it does not seize the human OS
 /// foreground. Background-safe tab activation (#1189).
-#[cfg(windows)]
 pub async fn cdp_activate_target(
     endpoint: &str,
     target_id: &str,
@@ -503,7 +555,6 @@ pub async fn cdp_activate_target(
     result
 }
 
-#[cfg(windows)]
 async fn cdp_list_targets_with_browser(
     browser: &chromiumoxide::Browser,
 ) -> A11yResult<Vec<CdpTargetSummary>> {
@@ -529,7 +580,6 @@ async fn cdp_list_targets_with_browser(
     Ok(targets)
 }
 
-#[cfg(windows)]
 async fn wait_for_target_present(
     browser: &chromiumoxide::Browser,
     target_id: &str,
@@ -550,7 +600,6 @@ async fn wait_for_target_present(
     })
 }
 
-#[cfg(windows)]
 async fn wait_for_target_absent(
     browser: &chromiumoxide::Browser,
     target_id: &str,
@@ -571,7 +620,6 @@ async fn wait_for_target_absent(
     })
 }
 
-#[cfg(windows)]
 fn target_ids_for_error(targets: &[CdpTargetSummary]) -> String {
     targets
         .iter()

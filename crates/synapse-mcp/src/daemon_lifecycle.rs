@@ -34,6 +34,8 @@ const MAX_LEDGER_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 /// are pruned during rotation, so total retained ledger bytes are bounded by
 /// roughly `MAX_LEDGER_SEGMENT_BYTES * (MAX_LEDGER_SEGMENTS + 1)`.
 const MAX_LEDGER_SEGMENTS: usize = 5;
+const HEALTH_TOOL: &str = "health";
+const SLOW_HEALTH_CALL_MS: u64 = 1000;
 const MAX_RETAINED_LEDGER_FILES: usize = MAX_LEDGER_SEGMENTS + 1;
 
 /// How long tool events may wait for the disk before the background thread syncs
@@ -563,7 +565,9 @@ pub(crate) fn begin_tool_call(start: ToolCallStart) -> anyhow::Result<ToolCallGu
     started_event.foreground_read_error = None;
     started_event.session_target = None;
     started_event.session_target_read_error = None;
-    write_tool_event(state, &started_event)?;
+    if event.tool != HEALTH_TOOL {
+        write_tool_event(state, &started_event)?;
+    }
     state.in_flight.insert(seq, event);
     Ok(ToolCallGuard {
         run_id: state.run.run_id.clone(),
@@ -1090,9 +1094,28 @@ fn finish_tool_call(
     event.effective_target = effective_target;
     event.error = error;
     event.panic = panic;
-    write_tool_event(state, &event)?;
+    if event.foreground.is_some()
+        && let Some(Value::Object(context)) = &mut event.audit_context
+    {
+        // The same window is already recorded in full under `foreground`.
+        context.remove("app_context");
+    }
+    if is_routine_health_call(&event) {
+        state.last_tool_event = Some(event);
+    } else {
+        write_tool_event(state, &event)?;
+    }
     state.in_flight.remove(&seq);
     Ok(())
+}
+
+/// Health checks are polled, often every second. A quick successful one is left out of the
+/// ledger, because a day of them pushes out every record of what agents did. Failed or
+/// slow ones are written, and the log names every call.
+fn is_routine_health_call(event: &ToolEvent) -> bool {
+    event.tool == HEALTH_TOOL
+        && event.status == "ok"
+        && event.duration_ms.is_some_and(|ms| ms < SLOW_HEALTH_CALL_MS)
 }
 
 fn record_panic(info: &std::panic::PanicHookInfo<'_>) -> anyhow::Result<()> {
@@ -1235,7 +1258,7 @@ fn write_tool_event(state: &mut DaemonLifecycleState, event: &ToolEvent) -> anyh
     match write_tool_event_inner(state, event) {
         Ok(()) => {
             state.last_error = None;
-            tracing::info!(
+            tracing::debug!(
                 code = "MCP_DAEMON_LIFECYCLE_TOOL_EVENT_RECORDED",
                 tool = %event.tool,
                 status = %event.status,

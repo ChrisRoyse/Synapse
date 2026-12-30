@@ -4,8 +4,6 @@
 //! actions: live attachment, visibility, box stability, enabled/editable state,
 //! and whether the action point receives pointer events.
 
-#![cfg(windows)]
-
 use std::time::Duration;
 
 use chromiumoxide::Browser;

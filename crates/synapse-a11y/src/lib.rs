@@ -42,11 +42,8 @@ mod ui_element;
 mod window;
 
 pub use cdp::*;
-#[cfg(windows)]
 pub use cdp_action::*;
-#[cfg(windows)]
 pub use cdp_action::{CdpMouseStrokePoint, cdp_mouse_stroke_target};
-#[cfg(windows)]
 pub use cdp_actionability::*;
 pub use cdp_binding::*;
 pub use cdp_clock::*;

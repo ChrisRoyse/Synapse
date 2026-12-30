@@ -4653,7 +4653,7 @@ pub fn build_find_input(
     } else {
         current_input(context, FIND_SNAPSHOT_DEPTH)?
     };
-    populate_detection(context, &mut input);
+    populate_detection(context, &mut input, false);
     Ok(input)
 }
 

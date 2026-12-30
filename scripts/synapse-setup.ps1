@@ -4142,6 +4142,32 @@ function New-SynapseSetupRunDirectory {
     return $path
 }
 
+# Removes what finished setup runs left in the log directory: staged binaries, candidate
+# databases and staged profiles. Only directories named by New-SynapseSetupRunDirectory
+# match. Runs after a successful setup, while this run holds the maintenance lock; a failed
+# setup keeps its directories for diagnosis until the next success.
+function Remove-SynapseSetupRunLeftovers {
+    param([Parameter(Mandatory=$true)][string]$LogDir)
+
+    $runName = '^(daemon-binary|candidate|profile-stage)-\d{8}T\d{9}Z-\d+$'
+    $removed = 0
+    $bytes = 0L
+    foreach ($root in @((Join-Path $LogDir 'setup-staging'), (Join-Path $LogDir 'setup-candidates'), $LogDir)) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory | Where-Object { $_.Name -match $runName })) {
+            $size = (Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+            try {
+                Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+                $removed += 1
+                $bytes += [long]$size
+            } catch {
+                Info "WARN: SYNAPSE_SETUP_LEFTOVER_NOT_REMOVED path=$($dir.FullName) detail=$($_.Exception.Message)"
+            }
+        }
+    }
+    Info ("Removed {0} finished setup run directories ({1:N0} MB)" -f $removed, ($bytes / 1MB))
+}
+
 function New-SynapseStagedDaemonBinary {
     param(
         [Parameter(Mandatory=$true)][string]$BuiltPath,
@@ -7143,4 +7169,5 @@ Step "Done"
 Info "Synapse daemon is live on http://$Bind (MCP: http://$Bind/mcp)."
 Info "Token: $TokenPath   DB: $DbPath   Profiles: $ProfilesDir"
 Info "WSL clients: run scripts/synapse-install.sh from WSL to wire Claude Code + Codex there."
+Remove-SynapseSetupRunLeftovers -LogDir $LogDir
 Release-SynapseSetupMaintenanceLock -State released

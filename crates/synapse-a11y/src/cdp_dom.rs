@@ -366,7 +366,6 @@ pub struct CdpFrameListResult {
 /// Returns [`crate::A11yError::CdpAttachFailed`] when the client cannot connect
 /// or no page target exists, and [`crate::A11yError::CdpAxtreeFailed`] when the
 /// accessibility tree cannot be retrieved.
-#[cfg(windows)]
 #[allow(
     clippy::future_not_send,
     clippy::too_many_lines,
@@ -559,7 +558,6 @@ pub async fn fetch_dom_snapshot(
 /// Returns [`crate::A11yError::CdpAttachFailed`] when the client cannot connect
 /// or attach to `target_id`, and [`crate::A11yError::CdpAxtreeFailed`] when the
 /// root frame tree cannot be read.
-#[cfg(windows)]
 #[allow(
     clippy::future_not_send,
     clippy::too_many_lines,
@@ -740,7 +738,6 @@ pub async fn cdp_list_frames(
     result
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct CdpTargetDomRead {
     dom_nodes: Vec<CdpDomNode>,
@@ -750,7 +747,6 @@ struct CdpTargetDomRead {
     frame_snapshot_errors: Vec<String>,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct CdpFrameDescriptor {
     frame_id: Option<chromiumoxide::cdp::browser_protocol::page::FrameId>,
@@ -761,7 +757,6 @@ struct CdpFrameDescriptor {
 /// `page`. Sharing this with the action layer (`cdp_action`) lets a write/click
 /// resolve an out-of-process iframe child target the same way `observe`
 /// enumerated it, instead of failing once the element id names a child target.
-#[cfg(windows)]
 pub async fn enable_flat_iframe_auto_attach(page: &chromiumoxide::Page) -> Result<(), String> {
     use chromiumoxide::cdp::browser_protocol::target::{
         FilterEntry, SetAutoAttachParams, TargetFilter,
@@ -786,7 +781,6 @@ pub async fn enable_flat_iframe_auto_attach(page: &chromiumoxide::Page) -> Resul
     Ok(())
 }
 
-#[cfg(windows)]
 async fn fetch_target_dom_read(
     page: &chromiumoxide::Page,
     target_id: &str,
@@ -921,7 +915,6 @@ async fn fetch_target_dom_read(
     })
 }
 
-#[cfg(windows)]
 async fn frame_descriptors_for_page(
     page: &chromiumoxide::Page,
     target_id: &str,
@@ -957,7 +950,6 @@ async fn frame_descriptors_for_page(
     }
 }
 
-#[cfg(windows)]
 fn collect_frame_descriptors(
     frame_tree: &chromiumoxide::cdp::browser_protocol::page::FrameTree,
     out: &mut Vec<CdpFrameDescriptor>,
@@ -973,7 +965,6 @@ fn collect_frame_descriptors(
     }
 }
 
-#[cfg(windows)]
 fn related_iframe_targets<'a>(
     target_infos: &'a [chromiumoxide::cdp::browser_protocol::target::TargetInfo],
     selected_frame_ids: &[String],
@@ -990,7 +981,6 @@ fn related_iframe_targets<'a>(
         .collect()
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct CdpFrameOwnerElement {
     cdp_target_id: String,
@@ -998,7 +988,6 @@ struct CdpFrameOwnerElement {
     element_id: String,
 }
 
-#[cfg(windows)]
 #[allow(
     clippy::too_many_arguments,
     reason = "CDP frame metadata is shaped for one wire entry"
@@ -1049,7 +1038,6 @@ async fn frame_entries_for_page(
     Ok(frames)
 }
 
-#[cfg(windows)]
 async fn frame_owner_elements_for_page(
     page: &chromiumoxide::Page,
     hwnd: i64,
@@ -1074,7 +1062,6 @@ async fn frame_owner_elements_for_page(
     owner_elements
 }
 
-#[cfg(windows)]
 fn collect_frame_owner_elements(
     node: &chromiumoxide::cdp::browser_protocol::dom::Node,
     hwnd: i64,
@@ -1115,7 +1102,6 @@ fn collect_frame_owner_elements(
     }
 }
 
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments, reason = "recursive CDP tree flattening")]
 fn collect_frame_list_entries(
     frame_tree: &chromiumoxide::cdp::browser_protocol::page::FrameTree,
@@ -1186,7 +1172,6 @@ fn collect_frame_list_entries(
     }
 }
 
-#[cfg(windows)]
 fn frame_url(frame: &chromiumoxide::cdp::browser_protocol::page::Frame) -> String {
     let mut url = frame.url.clone();
     if let Some(fragment) = frame.url_fragment.as_ref()
@@ -1198,7 +1183,6 @@ fn frame_url(frame: &chromiumoxide::cdp::browser_protocol::page::Frame) -> Strin
     url
 }
 
-#[cfg(windows)]
 fn frame_element_source(
     local_depth: u32,
     parent_frame_override: Option<&str>,
@@ -1213,7 +1197,6 @@ fn frame_element_source(
     }
 }
 
-#[cfg(windows)]
 fn apply_frame_owner(
     frame: &mut CdpFrameTreeEntry,
     owner_elements: &std::collections::HashMap<String, CdpFrameOwnerElement>,
@@ -1229,7 +1212,6 @@ fn apply_frame_owner(
     }
 }
 
-#[cfg(windows)]
 fn merge_frame_entries(frames: &mut Vec<CdpFrameTreeEntry>, incoming: Vec<CdpFrameTreeEntry>) {
     for entry in incoming {
         if let Some(existing) = frames
@@ -1264,7 +1246,6 @@ fn merge_frame_entries(frames: &mut Vec<CdpFrameTreeEntry>, incoming: Vec<CdpFra
     }
 }
 
-#[cfg(windows)]
 fn origin_from_url(url: &str) -> String {
     let trimmed = url.trim();
     let Some(scheme_end) = trimmed.find("://") else {
@@ -1290,7 +1271,6 @@ fn origin_from_url(url: &str) -> String {
     )
 }
 
-#[cfg(windows)]
 async fn wait_for_page_target(
     browser: &chromiumoxide::Browser,
     target_id: chromiumoxide::cdp::browser_protocol::target::TargetId,
@@ -1308,7 +1288,6 @@ async fn wait_for_page_target(
     Err(last_error.unwrap_or_else(|| "target was not present".to_owned()))
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct ExistingPageCandidate {
     page: chromiumoxide::Page,
@@ -1318,7 +1297,6 @@ struct ExistingPageCandidate {
     url: String,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct ExistingPageSelection {
     page: chromiumoxide::Page,
@@ -1329,7 +1307,6 @@ struct ExistingPageSelection {
     selection_reason: String,
 }
 
-#[cfg(windows)]
 async fn select_existing_page(
     pages: Vec<chromiumoxide::Page>,
     target_infos: &[chromiumoxide::cdp::browser_protocol::target::TargetInfo],
@@ -1451,7 +1428,6 @@ async fn select_existing_page(
     }
 }
 
-#[cfg(windows)]
 fn selection(
     candidate: &ExistingPageCandidate,
     target_candidate_count: u32,
@@ -1467,7 +1443,6 @@ fn selection(
     }
 }
 
-#[cfg(windows)]
 fn url_matches_hint(candidate_url: &str, hint: &str) -> bool {
     let candidate = candidate_url.trim();
     let hint = hint.trim();
@@ -1477,12 +1452,10 @@ fn url_matches_hint(candidate_url: &str, hint: &str) -> bool {
     trim_trailing_url_slash(candidate).eq_ignore_ascii_case(trim_trailing_url_slash(hint))
 }
 
-#[cfg(windows)]
 fn trim_trailing_url_slash(value: &str) -> &str {
     value.strip_suffix('/').unwrap_or(value)
 }
 
-#[cfg(windows)]
 async fn wait_for_pages(
     browser: &chromiumoxide::Browser,
 ) -> crate::A11yResult<Vec<chromiumoxide::Page>> {
@@ -1505,7 +1478,6 @@ async fn wait_for_pages(
 }
 
 /// Extracts the string value of a CDP `AxValue` (role/name/value), empty if none.
-#[cfg(windows)]
 fn ax_value_string(
     value: Option<&chromiumoxide::cdp::browser_protocol::accessibility::AxValue>,
 ) -> String {
@@ -1518,7 +1490,6 @@ fn ax_value_string(
 
 /// Walks an AX node's `parentId` chain to the first ancestor that has a backend
 /// DOM node id, so the mapped tree stays connected even across generic AX nodes.
-#[cfg(windows)]
 fn nearest_backend_ancestor(
     node: &chromiumoxide::cdp::browser_protocol::accessibility::AxNode,
     by_ax_id: &std::collections::HashMap<

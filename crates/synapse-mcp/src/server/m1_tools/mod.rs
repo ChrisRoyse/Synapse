@@ -68,7 +68,6 @@ use chrono::{DateTime, Utc};
 use image::{DynamicImage, ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
 #[cfg(windows)]
 use image::{GrayImage, Luma};
-#[cfg(windows)]
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
@@ -487,7 +486,8 @@ impl SynapseService {
         }
         self.resolve_input_profile_and_hud(&mut input, include.hud);
         // Read again: resolving the profile may have changed the detection settings.
-        populate_detection(&self.perception_context()?, &mut input);
+        let entities_requested = params.0.include.contains(&crate::m1::ObserveSlot::Entities);
+        populate_detection(&self.perception_context()?, &mut input, entities_requested);
         let mut observation = ObservationAssembler::new()
             .assemble(include, input)
             .map_err(|err| mcp_error(err.code(), err.to_string()))?;
@@ -549,7 +549,7 @@ impl SynapseService {
                         context.perception_mode,
                         error,
                     )?;
-                    populate_detection(&context, &mut input);
+                    populate_detection(&context, &mut input, false);
                     input
                 }
             }
@@ -11133,6 +11133,7 @@ impl SynapseService {
         &self,
         _session_id: &str,
         _window_hwnd: i64,
+        _window_bounds: Rect,
         _requested_url: &str,
         _window_title: &str,
         _process_name: &str,
@@ -14920,7 +14921,6 @@ struct BrowserContentPayload {
 
 /// Shared error for browser introspection tools when the owned target has no
 /// raw CDP debugging endpoint (the popup-safe extension bridge cannot serve it).
-#[cfg(windows)]
 pub(super) fn browser_raw_cdp_required_error(tool: &str, window_hwnd: i64) -> ErrorData {
     mcp_error(
         error_codes::A11Y_CDP_EXTENSION_UNAVAILABLE,

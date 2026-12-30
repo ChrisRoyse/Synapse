@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-full-readback-v11";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-fast-input-v12";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -12594,18 +12594,25 @@ function normalizeCdpInputCoordinate(params, action) {
 // Chrome answers mouse, touch and drag input only once the page draws a frame, so in
 // an inactive tab or a covered or minimized window the command would hang until it
 // timed out. Focus emulation makes just this page render; nothing is activated or
-// moved. It ends with the debugger session, so only a session that stays attached
-// needs the returned cleanup.
+// moved. Chrome still draws such a page only about once a second, and a mouse move waits
+// for the next drawing, so a tiny screencast keeps it drawing at full speed. Both end
+// with the debugger session, so only a session that stays attached needs the returned
+// cleanup.
 async function renderHiddenTabForInput(debuggee, tabId) {
   if (BACKGROUND_RENDER_TABS.has(tabId) || (await pageVisibilityState(tabId)) !== "hidden") {
     return null;
   }
   await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true });
   const stop = async () => {
-    try {
-      await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: false }, 1000);
-    } catch (error) {
-      console.warn(`Synapse input rendering cleanup failed for tab ${tabId}: ${errorMessage(error)}`);
+    for (const [method, args] of [
+      ["Page.stopScreencast", {}],
+      ["Emulation.setFocusEmulationEnabled", { enabled: false }]
+    ]) {
+      try {
+        await sendDebuggerCommand(debuggee, method, args, 1000);
+      } catch (error) {
+        console.warn(`Synapse input rendering cleanup failed for tab ${tabId}: ${errorMessage(error)}`);
+      }
     }
   };
   const deadline = Date.now() + 1000;
@@ -12616,6 +12623,9 @@ async function renderHiddenTabForInput(debuggee, tabId) {
     }
     await sleep(20);
   }
+  await sendDebuggerCommand(debuggee, "Page.startScreencast", {
+    format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16
+  });
   return stop;
 }
 

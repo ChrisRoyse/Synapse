@@ -1238,11 +1238,6 @@ fn supplement_chromium_renderer_accessibility(input: &mut ObservationInput, snap
     );
 }
 
-/// CDP reachability probe timeout. Loopback connection-refused returns
-/// immediately, so this only bounds the rare firewalled/dropped-port case.
-#[cfg(windows)]
-const CDP_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
-
 /// Surfaces the CDP probe outcome for a Chromium-family foreground into the
 /// observation diagnostics. This is the #683 fix: a browser foreground always
 /// carries `diagnostics.cdp.status` and a named `web_path`, so an agent that
@@ -1264,8 +1259,7 @@ fn populate_cdp_diagnostics(input: &mut ObservationInput) {
     let started = Instant::now();
     let pid = input.foreground.pid;
     let ports = synapse_a11y::candidate_ports_for_pid(pid);
-    let diagnostics =
-        synapse_a11y::probe_chromium_cdp_blocking(&process_name, &ports, CDP_PROBE_TIMEOUT);
+    let diagnostics = synapse_a11y::probe_chromium_cdp_blocking(&process_name, pid, &ports);
     input
         .sensor_latency_ms
         .insert("cdp".to_owned(), started.elapsed().as_secs_f32() * 1000.0);

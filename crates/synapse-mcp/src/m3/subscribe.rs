@@ -1,9 +1,12 @@
 use chrono::{DateTime, Utc};
 use rmcp::{ErrorData, schemars::JsonSchema};
 use serde::{Deserialize, Serialize};
-use synapse_core::{EventFilter, error_codes};
+use synapse_core::{Event, EventFilter, error_codes};
 
-use crate::{http::sse::SseState, m1::mcp_error};
+use crate::{
+    http::sse::{SseCancelError, SseState},
+    m1::mcp_error,
+};
 
 use super::{
     a11y_events,
@@ -43,46 +46,86 @@ pub struct SubscribeParams {
     #[serde(default = "default_buffer_size")]
     #[schemars(default = "default_buffer_size")]
     pub buffer_size: u32,
+    /// Read this subscription's new events instead of opening another one.
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    /// With `subscription_id`: how long to wait for an event when there is none yet.
+    #[serde(default)]
+    #[schemars(range(max = 30_000))]
+    pub wait_ms: u32,
+    /// With `subscription_id`: end the subscription.
+    #[serde(default)]
+    pub cancel: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubscribeResponse {
     pub subscription_id: String,
-    pub started_at: DateTime<Utc>,
-}
-
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubscribeCancelParams {
-    pub subscription_id: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SubscribeCancelReason {
-    Ok,
-    #[expect(
-        dead_code,
-        reason = "schema advertises not_found while runtime returns SUBSCRIPTION_NOT_FOUND errors"
-    )]
-    NotFound,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SubscribeCancelResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    /// Events since the last read, oldest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<Event>>,
+    /// Some events were dropped because they were not read in time.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub events_lost: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
-    pub reason: SubscribeCancelReason,
+}
+
+const MAX_WAIT_MS: u32 = 30_000;
+
+/// Reads or ends a subscription that this session opened.
+pub async fn use_subscription(
+    sse_state: &SseState,
+    subscription_id: &str,
+    params: &SubscribeParams,
+    session_id: Option<&str>,
+) -> Result<SubscribeResponse, ErrorData> {
+    if params.wait_ms > MAX_WAIT_MS {
+        return Err(mcp_error(
+            error_codes::TOOL_PARAMS_INVALID,
+            format!(
+                "subscribe wait_ms must be 0..={MAX_WAIT_MS}; got {}",
+                params.wait_ms
+            ),
+        ));
+    }
+    if !params.kinds.is_empty() || params.filter.is_some() || params.snapshot_first {
+        return Err(mcp_error(
+            error_codes::TOOL_PARAMS_INVALID,
+            "subscribe with subscription_id reads or cancels an open subscription; kinds, filter and snapshot_first belong to the call that opens one",
+        ));
+    }
+    let failed = |error: SseCancelError| mcp_error(error.code(), error.message(subscription_id));
+    let owned = session_id
+        .map(|session_id| sse_state.subscription_ids_for_session(session_id))
+        .transpose()
+        .map_err(failed)?
+        .is_some_and(|ids| ids.iter().any(|id| id == subscription_id));
+    if !owned {
+        return Err(failed(SseCancelError::NotFound));
+    }
+    let wait = std::time::Duration::from_millis(u64::from(params.wait_ms));
+    let (events, events_lost) = sse_state
+        .next_events(subscription_id, wait)
+        .await
+        .map_err(failed)?;
+    if params.cancel {
+        sse_state.cancel(subscription_id).map_err(failed)?;
+    }
+    Ok(SubscribeResponse {
+        subscription_id: subscription_id.to_owned(),
+        started_at: None,
+        events: Some(events),
+        events_lost,
+        cancelled: params.cancel,
+    })
 }
 
 #[must_use]
 pub fn required_permissions(_params: &SubscribeParams) -> RequiredPermissions {
-    required([Permission::ReadEvents])
-}
-
-#[must_use]
-pub fn required_permissions_cancel(_params: &SubscribeCancelParams) -> RequiredPermissions {
     required([Permission::ReadEvents])
 }
 
@@ -109,6 +152,12 @@ pub fn subscribe_to_events(
             ),
         ));
     }
+    if params.cancel || params.wait_ms != 0 {
+        return Err(mcp_error(
+            error_codes::TOOL_PARAMS_INVALID,
+            "subscribe wait_ms and cancel need the subscription_id of an open subscription",
+        ));
+    }
     let filter = params.filter.clone().unwrap_or(EventFilter::All);
     let subscription_id = sse_state
         .subscribe(
@@ -120,26 +169,9 @@ pub fn subscribe_to_events(
         .map_err(|error| mcp_error(error.code(), error.message()))?;
     Ok(SubscribeResponse {
         subscription_id,
-        started_at: Utc::now(),
-    })
-}
-
-pub fn cancel_subscription(
-    sse_state: &SseState,
-    params: &SubscribeCancelParams,
-) -> Result<SubscribeCancelResponse, ErrorData> {
-    let subscription_id = params.subscription_id.trim();
-    if subscription_id.is_empty() {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "subscribe_cancel subscription_id must not be empty",
-        ));
-    }
-    sse_state
-        .cancel(subscription_id)
-        .map_err(|error| mcp_error(error.code(), error.message(subscription_id)))?;
-    Ok(SubscribeCancelResponse {
-        cancelled: true,
-        reason: SubscribeCancelReason::Ok,
+        started_at: Some(Utc::now()),
+        events: None,
+        events_lost: false,
+        cancelled: false,
     })
 }

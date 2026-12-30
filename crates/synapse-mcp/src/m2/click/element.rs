@@ -901,7 +901,6 @@ fn element_center(element_id: &synapse_core::ElementId) -> Result<Point, ErrorDa
     })
 }
 
-#[cfg(windows)]
 fn element_resolution_error(
     element_id: &synapse_core::ElementId,
     error: synapse_a11y::A11yError,

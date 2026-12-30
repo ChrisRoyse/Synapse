@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -21,6 +22,7 @@ use ring::Subscription;
 
 const LAST_EVENT_ID: &str = "Last-Event-ID";
 const SUBSCRIPTION_ID_HEADER: &str = "Synapse-Subscription-Id";
+const NEXT_EVENT_POLL: Duration = Duration::from_millis(25);
 const MANUAL_ENV: &str = "SYNAPSE_HTTP_SSE_MANUAL";
 
 #[derive(Clone, Debug)]
@@ -156,6 +158,27 @@ impl SseState {
             Ok(())
         } else {
             Err(SseCancelError::NotFound)
+        }
+    }
+
+    /// The events since the last read, waiting up to `wait` for the first one, and whether
+    /// any were dropped in between.
+    pub(crate) async fn next_events(
+        &self,
+        id: &str,
+        wait: Duration,
+    ) -> Result<(Vec<Event>, bool), SseCancelError> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let subscription = self
+                .existing_subscription(id)
+                .ok_or(SseCancelError::NotFound)?;
+            Self::sync_subscription(&subscription);
+            let (events, lost) = subscription.take_unread();
+            if !events.is_empty() || lost || Instant::now() >= deadline {
+                return Ok((events, lost));
+            }
+            tokio::time::sleep(NEXT_EVENT_POLL).await;
         }
     }
 

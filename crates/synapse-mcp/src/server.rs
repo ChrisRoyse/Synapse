@@ -133,10 +133,7 @@ use crate::{
             StoragePutProbeRowsParams, StoragePutProbeRowsResponse, apply_storage_pressure_sample,
             inspect_storage, put_probe_rows, run_storage_gc_once,
         },
-        subscribe::{
-            SubscribeCancelParams, SubscribeCancelResponse, SubscribeParams, SubscribeResponse,
-            cancel_subscription, subscribe_to_events,
-        },
+        subscribe::{SubscribeParams, SubscribeResponse, subscribe_to_events},
         timeline::{TimelinePurgeParams, TimelinePurgeResponse, purge_timeline},
     },
     m4::{

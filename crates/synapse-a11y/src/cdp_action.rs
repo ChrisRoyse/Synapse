@@ -9,19 +9,22 @@
 //! mapping that screen-coordinate clicking would need, and works regardless of
 //! the node's initial scroll position.
 //!
-//! Everything here is `cfg(windows)` because it depends on `chromiumoxide`.
+//! The browser protocol works the same on Windows and Linux; only the file handling of the
+//! owner ledger differs per system.
 
-#![cfg(windows)]
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt as _;
+#[cfg(windows)]
+use std::os::windows::{
+    ffi::OsStrExt as _,
+    fs::{MetadataExt as _, OpenOptionsExt as _},
+    io::AsRawHandle as _,
+};
 
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::{Read as _, Write as _},
-    os::windows::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, OpenOptionsExt as _},
-        io::AsRawHandle as _,
-    },
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
@@ -1587,6 +1590,7 @@ static CDP_MUTATION_OWNER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const CDP_MUTATION_OWNER_SCHEMA_VERSION: u32 = 1;
 const CDP_MUTATION_OWNER_DIR_ENV: &str = "SYNAPSE_CDP_MUTATION_OWNER_DIR";
 const CDP_MUTATION_OWNER_MAX_BYTES: u64 = 1_048_576;
+#[cfg(windows)]
 const WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1806,10 +1810,12 @@ fn validate_persisted_cdp_mutation_owner(owner: &PersistedCdpMutationOwner) -> R
     Ok(())
 }
 
+#[cfg(windows)]
 fn path_to_nul_terminated_wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+#[cfg(windows)]
 fn move_file_write_through(source: &Path, destination: &Path) -> Result<(), String> {
     use windows::{
         Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
@@ -1834,8 +1840,25 @@ fn move_file_write_through(source: &Path, destination: &Path) -> Result<(), Stri
     })
 }
 
+#[cfg(not(windows))]
+fn move_file_write_through(source: &Path, destination: &Path) -> Result<(), String> {
+    fs::rename(source, destination).map_err(|error| {
+        format!(
+            "atomic move {} -> {} failed: {error}",
+            source.display(),
+            destination.display()
+        )
+    })
+}
+
+#[cfg(windows)]
 fn metadata_is_reparse_point(metadata: &fs::Metadata) -> bool {
     metadata.file_attributes() & WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn metadata_is_reparse_point(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn validate_existing_cdp_owner_path_ancestors(path: &Path) -> Result<(), String> {
@@ -1903,6 +1926,52 @@ fn validate_cdp_mutation_owner_root(root: &Path, create: bool) -> Result<(), Str
     }
 }
 
+#[cfg(not(windows))]
+fn read_persisted_cdp_mutation_owner_file(
+    path: &Path,
+) -> Result<PersistedCdpMutationOwner, String> {
+    let sym = fs::symlink_metadata(path)
+        .map_err(|error| format!("inspect owner row {} failed: {error}", path.display()))?;
+    if !sym.file_type().is_file() || sym.file_type().is_symlink() {
+        return Err(format!("owner row {} is not a real file", path.display()));
+    }
+    if sym.len() > CDP_MUTATION_OWNER_MAX_BYTES {
+        return Err(format!(
+            "owner row {} exceeds {} bytes",
+            path.display(),
+            CDP_MUTATION_OWNER_MAX_BYTES
+        ));
+    }
+    #[cfg(unix)]
+    if sym.nlink() != 1 {
+        return Err(format!(
+            "owner row {} has {} hard links; immutable rows require exactly one",
+            path.display(),
+            sym.nlink()
+        ));
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|error| format!("open owner row {} failed: {error}", path.display()))?;
+    let mut bytes = Vec::with_capacity(usize::try_from(sym.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)
+        .map_err(|error| format!("read owner row {} failed: {error}", path.display()))?;
+    let owner: PersistedCdpMutationOwner = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("decode owner row {} failed: {error}", path.display()))?;
+    validate_persisted_cdp_mutation_owner(&owner)?;
+    let expected_name = format!("{}.json", owner.owner_id);
+    if path.file_name().and_then(|name| name.to_str()) != Some(expected_name.as_str()) {
+        return Err(format!(
+            "owner row filename {} does not match owner_id {}",
+            path.display(),
+            owner.owner_id
+        ));
+    }
+    Ok(owner)
+}
+
+#[cfg(windows)]
 fn read_persisted_cdp_mutation_owner_file(
     path: &Path,
 ) -> Result<PersistedCdpMutationOwner, String> {

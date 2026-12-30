@@ -1,9 +1,10 @@
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use rocksdb::{ColumnFamilyRef, DB, IteratorMode};
+use rocksdb::{BottommostLevelCompaction, ColumnFamilyRef, CompactOptions, DB, IteratorMode};
 use synapse_core::{error_codes, retention::DEFAULTS};
 
 use crate::{StorageError, StorageResult};
@@ -18,6 +19,10 @@ const MAX_EVICT_KEYS_PER_CF_PER_PASS: usize = 4096;
 const MAX_ROW_CAP_EVICT_PASSES_PER_CF: usize = 8;
 const UNSAFE_LEXICAL_EVICTION_REFUSED: &str = "unsafe_lexical_eviction_refused";
 const UNSUPPORTED_BYTE_CAP_POLICY_SKIPPED: &str = "unsupported_byte_cap_policy_skipped";
+
+/// A column family with more files than this, small on average, is rewritten into few.
+const MAX_SMALL_FILES_PER_CF: usize = 32;
+const SMALL_FILE_BYTES: usize = 1024 * 1024;
 
 /// One storage GC pass across all configured column families.
 #[derive(Debug, Default)]
@@ -186,7 +191,10 @@ pub fn spawn(db: Arc<DB>, config: GcConfig) -> StorageResult<GcTask> {
             tokio::select! {
                 _ = interval.tick() => {
                     let started = mark_gc_tick_started(&task_state);
-                    let result = run_once(&db, &config);
+                    let result = tokio::task::block_in_place(|| {
+                        merge_small_files(&db)?;
+                        run_once(&db, &config)
+                    });
                     mark_gc_tick_completed(&task_state, started, &result);
                     if let Err(error) = result {
                         tracing::warn!(error = %error, "storage GC tick failed");
@@ -213,6 +221,43 @@ pub fn run_once(db: &DB, config: &GcConfig) -> StorageResult<GcReport> {
         cf_reports.push(report_skipped_unsupported_byte_cap(db, *budget)?);
     }
     Ok(GcReport { cf_reports })
+}
+
+/// Merges column families that have broken up into many tiny files.
+///
+/// The daily age check rewrites each cold file on its own, so files that start small stay
+/// small and many. Every row stays, except those past the age limit that check applies.
+fn merge_small_files(db: &DB) -> StorageResult<()> {
+    let files = db.live_files().map_err(|error| StorageError::ReadFailed {
+        cf_name: "all".to_owned(),
+        detail: format!("list database files: {error}"),
+    })?;
+    let mut totals: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for file in files {
+        let total = totals.entry(file.column_family_name).or_default();
+        total.0 += 1;
+        total.1 += file.size;
+    }
+    for (cf_name, (count, bytes)) in totals {
+        if count <= MAX_SMALL_FILES_PER_CF || bytes / count >= SMALL_FILE_BYTES {
+            continue;
+        }
+        let started = Instant::now();
+        let cf = cf_handle(db, &cf_name)?;
+        let mut options = CompactOptions::default();
+        options.set_exclusive_manual_compaction(false);
+        options.set_bottommost_level_compaction(BottommostLevelCompaction::Force);
+        db.compact_range_cf_opt(&cf, None::<&[u8]>, None::<&[u8]>, &options);
+        tracing::info!(
+            code = "STORAGE_SMALL_FILES_MERGED",
+            cf = %cf_name,
+            files_before = count,
+            bytes,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "merged a column family that had broken up into many small files"
+        );
+    }
+    Ok(())
 }
 
 fn run_cf(db: &DB, budget: GcBudget) -> StorageResult<GcCfReport> {
@@ -341,16 +386,18 @@ fn report_skipped_unsupported_byte_cap(db: &DB, budget: GcBudget) -> StorageResu
     let before_value =
         cf_property(db, &cf, budget.cf_name, ESTIMATE_LIVE_DATA_SIZE)?.unwrap_or_default();
     let hard_cap_reached = before_value >= budget.hard_cap;
-    tracing::warn!(
-        code = "STORAGE_GC_UNSUPPORTED_BYTE_CAP_POLICY_SKIPPED",
-        cf = budget.cf_name,
-        before_value,
-        soft_cap = budget.soft_cap,
-        hard_cap = budget.hard_cap,
-        hard_cap_reached,
-        reason = UNSUPPORTED_BYTE_CAP_POLICY_SKIPPED,
-        "storage GC skipped default byte-cap policy because this column family's key order is not an oldest-first retention order; add schema-aware retention before enabling eviction"
-    );
+    if before_value > budget.soft_cap {
+        tracing::warn!(
+            code = "STORAGE_GC_UNSUPPORTED_BYTE_CAP_POLICY_SKIPPED",
+            cf = budget.cf_name,
+            before_value,
+            soft_cap = budget.soft_cap,
+            hard_cap = budget.hard_cap,
+            hard_cap_reached,
+            reason = UNSUPPORTED_BYTE_CAP_POLICY_SKIPPED,
+            "column family is over its size limit and GC cannot trim it: its key order is not oldest-first; only the age limit applies"
+        );
+    }
     Ok(GcCfReport {
         cf_name: budget.cf_name.to_owned(),
         before_value,

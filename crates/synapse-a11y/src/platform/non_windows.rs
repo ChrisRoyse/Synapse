@@ -26,10 +26,32 @@ pub fn focused_window() -> A11yResult<UIElement> {
     ))
 }
 
+/// A Linux host has no desktop session, so this describes the daemon itself. Records of
+/// who was in front then say "linux-host" instead of naming a window that does not exist.
 pub fn current_foreground_context() -> A11yResult<ForegroundContext> {
-    Err(A11yError::not_available(
-        "foreground context lookup requires Windows",
-    ))
+    let process_path = std::env::current_exe()
+        .map_err(|error| A11yError::not_available(format!("read the daemon's own path: {error}")))?
+        .display()
+        .to_string();
+    Ok(ForegroundContext {
+        hwnd: 1,
+        pid: std::process::id(),
+        process_name: "linux-host".to_owned(),
+        process_path,
+        window_title: "no desktop on this Linux host".to_owned(),
+        window_bounds: synapse_core::Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        },
+        monitor_index: 0,
+        dpi_scale: 1.0,
+        profile_id: None,
+        steam_appid: None,
+        is_fullscreen: false,
+        is_dwm_composed: false,
+    })
 }
 
 pub fn window_from_hwnd(_hwnd: i64) -> A11yResult<UIElement> {

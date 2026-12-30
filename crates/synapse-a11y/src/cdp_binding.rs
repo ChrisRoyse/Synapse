@@ -4,8 +4,6 @@
 //! CDP session per target, exposes one or more binding names through that
 //! session, and buffers binding payloads for later MCP reads.
 
-#![cfg(windows)]
-
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};

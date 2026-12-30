@@ -38,7 +38,8 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-full-readback-v11";
+const EXTERNAL_POPUP_RISK_RECHECK: Duration = Duration::from_mins(1);
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-fast-input-v12";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
     "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
@@ -1403,10 +1404,9 @@ fn ensure_normal_bridge_external_popup_suppressed(
             "normal Chrome bridge continuing because Synapse self nativeMessaging residue is granted-only and the live bridge identity/cdpInput capability is verified before commands are queued"
         );
     }
-    let risks = external_chrome_popup_risks();
-    if risks.is_empty() {
+    let Some(risks) = external_popup_risks_to_report() else {
         return Ok(());
-    }
+    };
     if !active_host_available() {
         tracing::warn!(
             code = "CHROME_EXTERNAL_POPUP_RISK_STATE_UNAVAILABLE",
@@ -1441,6 +1441,29 @@ fn ensure_normal_bridge_external_popup_suppressed(
         "external extension permissions are diagnostic only; preserving operator extensions while allowing target-scoped browser commands"
     );
     Ok(())
+}
+
+/// Other extensions' permissions are only reported, never acted on, and finding them reads
+/// the whole process table. So look once a minute instead of before every command, and
+/// return them only when they differ from the last report or no bridge is connected.
+fn external_popup_risks_to_report() -> Option<Vec<String>> {
+    static LAST: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = match last.as_ref() {
+        Some((checked, risks)) if checked.elapsed() < EXTERNAL_POPUP_RISK_RECHECK => risks.clone(),
+        _ => external_chrome_popup_risks(),
+    };
+    let changed = last.as_ref().is_none_or(|(_, risks)| *risks != current);
+    if last
+        .as_ref()
+        .is_none_or(|(checked, _)| checked.elapsed() >= EXTERNAL_POPUP_RISK_RECHECK)
+    {
+        *last = Some((Instant::now(), current.clone()));
+    }
+    drop(last);
+    (!current.is_empty() && (changed || !active_host_available())).then_some(current)
 }
 
 fn note_normal_bridge_registration_external_popup_risk() {

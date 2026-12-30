@@ -15,24 +15,25 @@ use super::{
     ReflexHistoryResponse, ReflexListParams, ReflexListResponse, ReflexRegisterParams,
     ReflexRegisterResponse, StorageGcOnceParams, StorageGcOnceResponse, StorageInspectParams,
     StorageInspectResponse, StoragePressureSampleParams, StoragePressureSampleResponse,
-    StoragePutProbeRowsParams, StoragePutProbeRowsResponse, SubscribeCancelParams,
-    SubscribeCancelResponse, SubscribeParams, SubscribeResponse, SynapseService,
-    TimelinePurgeParams, TimelinePurgeResponse, apply_storage_pressure_sample,
-    cancel_file_jsonl_tail_watcher, cancel_reflex, cancel_subscription,
-    decide_profile_authoring_candidate, disable_registry_profile, export_audit_bundle,
-    export_profile_authoring_candidate, export_registry, generate_profile_authoring_candidate,
-    history_reflexes, import_registry, inspect_profile_authoring_candidate, inspect_storage,
-    install_file_jsonl_tail_watcher, install_registry_package, list_profile_authoring_candidates,
-    list_profiles, list_reflexes, purge_timeline, put_probe_rows, query_audit_intelligence,
-    query_registry, refresh_profile_quality, register_reflex, rollback_registry_profile,
-    run_storage_gc_once, subscribe_to_events, tail_audio, tool, tool_router, transcribe_audio,
+    StoragePutProbeRowsParams, StoragePutProbeRowsResponse, SubscribeParams, SubscribeResponse,
+    SynapseService, TimelinePurgeParams, TimelinePurgeResponse, apply_storage_pressure_sample,
+    cancel_file_jsonl_tail_watcher, cancel_reflex, decide_profile_authoring_candidate,
+    disable_registry_profile, export_audit_bundle, export_profile_authoring_candidate,
+    export_registry, generate_profile_authoring_candidate, history_reflexes, import_registry,
+    inspect_profile_authoring_candidate, inspect_storage, install_file_jsonl_tail_watcher,
+    install_registry_package, list_profile_authoring_candidates, list_profiles, list_reflexes,
+    purge_timeline, put_probe_rows, query_audit_intelligence, query_registry,
+    refresh_profile_quality, register_reflex, rollback_registry_profile, run_storage_gc_once,
+    subscribe_to_events, tail_audio, tool, tool_router, transcribe_audio,
 };
 use rmcp::{RoleServer, service::RequestContext};
 use serde_json::{Value, json};
 
 #[tool_router(router = m3_tool_router, vis = "pub(super)")]
 impl SynapseService {
-    #[tool(description = "Subscribe to filtered event notifications")]
+    #[tool(
+        description = "Follow events. Call it with kinds or a filter to open a subscription, then with subscription_id to read the events since the last read; wait_ms waits for one, cancel=true ends it."
+    )]
     pub async fn subscribe(
         &self,
         params: Parameters<SubscribeParams>,
@@ -50,32 +51,23 @@ impl SynapseService {
             "subscribe",
             &crate::m3::subscribe::required_permissions(&params.0),
         )?;
-        if crate::m3::subscribe::requires_a11y_event_bridge(&params.0) {
-            self.ensure_a11y_event_bridge()?;
-        }
         let owner_session_id =
             super::context::mcp_session_id_from_request_context(&request_context)?;
         let sse_state = self.sse_state()?;
+        if let Some(subscription_id) = &params.0.subscription_id {
+            return crate::m3::subscribe::use_subscription(
+                &sse_state,
+                subscription_id.trim(),
+                &params.0,
+                owner_session_id.as_deref(),
+            )
+            .await
+            .map(Json);
+        }
+        if crate::m3::subscribe::requires_a11y_event_bridge(&params.0) {
+            self.ensure_a11y_event_bridge()?;
+        }
         subscribe_to_events(&sse_state, &params.0, owner_session_id).map(Json)
-    }
-
-    #[tool(description = "Cancel an event subscription")]
-    pub async fn subscribe_cancel(
-        &self,
-        params: Parameters<SubscribeCancelParams>,
-    ) -> Result<Json<SubscribeCancelResponse>, ErrorData> {
-        tracing::info!(
-            code = "MCP_TOOL_INVOCATION",
-            kind = "subscribe_cancel",
-            subscription_id = %params.0.subscription_id,
-            "tool.invocation kind=subscribe_cancel"
-        );
-        self.require_m3_permissions(
-            "subscribe_cancel",
-            &crate::m3::subscribe::required_permissions_cancel(&params.0),
-        )?;
-        let sse_state = self.sse_state()?;
-        cancel_subscription(&sse_state, &params.0).map(Json)
     }
 
     #[tool(description = "Register a reflex")]

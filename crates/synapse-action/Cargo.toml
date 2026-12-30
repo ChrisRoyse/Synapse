@@ -11,6 +11,8 @@ bit-set = "0.10.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+synapse-a11y = { version = "0.1.0", path = "../synapse-a11y" }
+synapse-capture = { version = "0.1.0", path = "../synapse-capture" }
 synapse-core = { version = "0.1.0", path = "../synapse-core" }
 thiserror.workspace = true
 tokio.workspace = true
@@ -19,8 +21,6 @@ tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 enigo.workspace = true
-synapse-a11y = { version = "0.1.0", path = "../synapse-a11y" }
-synapse-capture = { version = "0.1.0", path = "../synapse-capture" }
 vigem-client = { workspace = true, features = ["unstable_ds4"] }
 windows.workspace = true
 

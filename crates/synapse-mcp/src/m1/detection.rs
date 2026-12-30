@@ -121,12 +121,23 @@ pub fn default_detection_config() -> DetectionRuntimeConfig {
     DetectionRuntimeConfig::default()
 }
 
+/// Looks for objects in the window's picture.
+///
+/// Runs where the picture is all there is (pixel-only profiles such as games) and in
+/// hybrid profiles only when the caller asked for entities: it costs a quarter of a
+/// second a call and about 650 MB, and finds nothing useful in ordinary apps.
 pub fn populate_detection(
     context: &PerceptionContext,
     input: &mut synapse_perception::ObservationInput,
+    entities_requested: bool,
 ) {
     let mode = input.mode_override.unwrap_or(context.perception_mode);
-    if !matches!(mode, PerceptionMode::PixelOnly | PerceptionMode::Hybrid) {
+    let wanted = match mode {
+        PerceptionMode::PixelOnly => true,
+        PerceptionMode::Hybrid => entities_requested,
+        _ => false,
+    };
+    if !wanted {
         input.detection_status = SensorStatus::Disabled;
         return;
     }
@@ -154,6 +165,15 @@ pub fn populate_detection(
     }
 
     let started = Instant::now();
+    let mut runtime = context
+        .detection_runtime
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    // Load first: without a model there is no point in taking the picture.
+    if let Err(error) = runtime.load_model(context.detection_config.model_id.as_deref()) {
+        report_inference_failure(context, input, &error);
+        return;
+    }
     let captured =
         match synapse_capture::screen_region_to_bgra_bitmap(input.foreground.window_bounds) {
             Ok(captured) => captured,
@@ -184,10 +204,6 @@ pub fn populate_detection(
         }
     };
 
-    let mut runtime = context
-        .detection_runtime
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let frame = DetectionFrame {
         frame_seq: runtime.next_frame_seq(),
         width: captured.width,
@@ -205,15 +221,7 @@ pub fn populate_detection(
     {
         Ok(batch) => batch,
         Err(error) => {
-            input.detection_status = SensorStatus::DegradedSensorFailed {
-                reason_code: error.code().to_owned(),
-            };
-            tracing::warn!(
-                code = "M1_DETECTION_INFERENCE_FAILED",
-                model_id = ?context.detection_config.model_id,
-                error = %error,
-                "detection inference failed"
-            );
+            report_inference_failure(context, input, &error);
             return;
         }
     };
@@ -226,6 +234,22 @@ pub fn populate_detection(
     input.sensor_latency_ms.insert(
         "detection".to_owned(),
         started.elapsed().as_secs_f32() * 1000.0,
+    );
+}
+
+fn report_inference_failure(
+    context: &PerceptionContext,
+    input: &mut synapse_perception::ObservationInput,
+    error: &synapse_models::ModelError,
+) {
+    input.detection_status = SensorStatus::DegradedSensorFailed {
+        reason_code: error.code().to_owned(),
+    };
+    tracing::warn!(
+        code = "M1_DETECTION_INFERENCE_FAILED",
+        model_id = ?context.detection_config.model_id,
+        error = %error,
+        "detection inference failed"
     );
 }
 

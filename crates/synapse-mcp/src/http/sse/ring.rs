@@ -19,6 +19,8 @@ pub(super) struct Subscription {
     next_stream_seq: AtomicU64,
     dropped_total: AtomicU64,
     lossy_pending: AtomicBool,
+    /// Last event handed out through the `subscribe` tool.
+    read_seq: AtomicU64,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +50,7 @@ impl Subscription {
             next_stream_seq: AtomicU64::new(1),
             dropped_total: AtomicU64::new(0),
             lossy_pending: AtomicBool::new(false),
+            read_seq: AtomicU64::new(0),
         }
     }
 
@@ -97,6 +100,16 @@ impl Subscription {
             .cloned()
             .collect();
         (events, gap_lossy)
+    }
+
+    /// Events not yet handed out through the `subscribe` tool, and whether any were lost.
+    pub(super) fn take_unread(&self) -> (Vec<Event>, bool) {
+        let (events, gap) = self.events_after(Some(self.read_seq.load(Ordering::Acquire)));
+        if let Some(last) = events.last() {
+            self.read_seq.store(last.stream_seq, Ordering::Release);
+        }
+        let lost = self.take_lossy_pending() || gap;
+        (events.into_iter().map(|event| event.event).collect(), lost)
     }
 
     pub(super) fn latest_seq(&self) -> Option<u64> {

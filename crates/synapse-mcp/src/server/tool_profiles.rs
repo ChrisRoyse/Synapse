@@ -213,7 +213,7 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
             "SSE subscriber registry + emitted event stream",
             None,
             error_codes::HTTP_SESSION_INVALID,
-            "open a session-scoped subscription against the live daemon and retry",
+            "open a subscription in this session, then read or cancel it with its subscription_id",
         )],
     ),
     facade_contract(

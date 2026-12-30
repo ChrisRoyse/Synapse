@@ -7,20 +7,20 @@ license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde.workspace = true
-synapse-core = { version = "0.1.0", path = "../synapse-core" }
-thiserror.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-
-[target.'cfg(windows)'.dependencies]
 base64.workspace = true
 chromiumoxide.workspace = true
 futures-util.workspace = true
 png = "0.18"
 regex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+synapse-core = { version = "0.1.0", path = "../synapse-core" }
+thiserror.workspace = true
+tokio.workspace = true
 tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 uiautomation.workspace = true
 windows.workspace = true
 
