@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-fast-input-v12";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-fast-input-v13";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -5774,7 +5774,8 @@ async function handlePageScreenshotBackground(params) {
   try {
     // Attach before measuring: the debugger infobar can shrink the viewport.
     attachment = await attachDebuggerForCommand(selected.tabId);
-    stopRendering = await renderHiddenTabForInput(attachment.debuggee, selected.tabId);
+    // The capture runs its own full-size screencast, and Chrome allows one per session.
+    stopRendering = await renderHiddenTabForInput(attachment.debuggee, selected.tabId, { screencast: false });
     stopRepainting = await keepPageRepainting(selected.tabId);
     setup = await runPageScreenshotSetup(selected.tabId, { ...request, token });
     if (!setup.ok) {
@@ -12598,14 +12599,14 @@ function normalizeCdpInputCoordinate(params, action) {
 // for the next drawing, so a tiny screencast keeps it drawing at full speed. Both end
 // with the debugger session, so only a session that stays attached needs the returned
 // cleanup.
-async function renderHiddenTabForInput(debuggee, tabId) {
+async function renderHiddenTabForInput(debuggee, tabId, { screencast = true } = {}) {
   if (BACKGROUND_RENDER_TABS.has(tabId) || (await pageVisibilityState(tabId)) !== "hidden") {
     return null;
   }
   await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true });
   const stop = async () => {
     for (const [method, args] of [
-      ["Page.stopScreencast", {}],
+      ...(screencast ? [["Page.stopScreencast", {}]] : []),
       ["Emulation.setFocusEmulationEnabled", { enabled: false }]
     ]) {
       try {
@@ -12623,9 +12624,11 @@ async function renderHiddenTabForInput(debuggee, tabId) {
     }
     await sleep(20);
   }
-  await sendDebuggerCommand(debuggee, "Page.startScreencast", {
-    format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16
-  });
+  if (screencast) {
+    await sendDebuggerCommand(debuggee, "Page.startScreencast", {
+      format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16
+    });
+  }
   return stop;
 }
 

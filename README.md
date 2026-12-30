@@ -566,7 +566,7 @@ glance:
 | `steps` | run up to 50 tool calls in one request, stopping at the first failure |
 | `profile` | `status` · `set` |
 | `session` | `list` |
-| `subscribe` | `events` |
+| `subscribe` | open with `kinds` or `filter`; read (`wait_ms`) or `cancel` with `subscription_id` |
 | `observe` | `current` |
 | `find` | `elements` |
 | `read_text` | `text` |

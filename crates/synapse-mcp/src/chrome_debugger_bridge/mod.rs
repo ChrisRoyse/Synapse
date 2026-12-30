@@ -39,7 +39,7 @@ const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecg
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
 const EXTERNAL_POPUP_RISK_RECHECK: Duration = Duration::from_mins(1);
-const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-fast-input-v12";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-fast-input-v13";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
     "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";

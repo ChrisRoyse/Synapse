@@ -12,6 +12,21 @@
 
 ## Unreleased
 
+- Browser commands no longer lose 250 ms each waiting for a debugging port that Chrome
+  does not have open; Windows is asked who owns the port instead. The port must belong
+  to that browser, so another program on 9222 is never mistaken for it (#2286).
+- Chrome Bridge build: clicks and hovers in hidden tabs no longer wait
+  0.4-1 s for Chrome to draw the page (#2291).
+- `subscribe` with a `subscription_id` reads the events since the last read. `wait_ms`
+  waits for one, `cancel` ends the subscription (#2290).
+- Object detection runs for pixel-only profiles such as games, and elsewhere only when
+  `observe` includes `entities` (#2287).
+- Quick successful `health` calls are no longer written to the call journal, where a day
+  of polling pushed out everything else. Failed or slow ones still are (#2288).
+- A database table that has broken up into many tiny files is merged, and setup deletes
+  the staging folders of finished runs (#2289).
+- The daemon builds and runs on Linux with the shell, session and storage tools. Browser
+  and window tools still need Windows.
 - Agents see full page addresses and titles, file paths, clipboard text, stored page
   data and form values. They used to be hidden or cut to `https://site/redacted`.
   Password, one-time-code and card fields and login cookie values stay hidden.

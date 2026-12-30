@@ -155,7 +155,7 @@ The model-selection overlay is a checked extension of the capability matrix. It 
 | set_perception_mode | facade_only | no | yes | no | no | observe operation=current, setup facade for perception config |
 | set_target | facade_only | no | yes | no | no | target operation=set |
 | subscribe | normal_agent | no | no | no | no | observe_delta |
-| subscribe_cancel | facade_only | no | yes | no | no | subscribe operation=events cancellation route |
+| subscribe_cancel | removed | no | yes | no | no | subscribe with subscription_id and cancel=true |
 | target_act | facade_only | no | yes | no | no | act operation=invoke |
 | target_claim | facade_only | no | yes | no | no | target operation=claim |
 | target_claim_adopt | facade_only | no | yes | no | no | target operation=adopt |
