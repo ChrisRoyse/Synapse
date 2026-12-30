@@ -2898,7 +2898,7 @@ impl SynapseService {
                 operation: validated.params.operation,
                 source_of_truth: BROWSER_NAV_SOURCE_OF_TRUTH.to_owned(),
                 readback_source_of_truth: BROWSER_NAV_READBACK_SOURCE_OF_TRUTH.to_owned(),
-                navigation: navigation,
+                navigation,
             })
             .map_err(|error| {
                 browser_nav_delegate_error(
@@ -7710,7 +7710,7 @@ impl SynapseService {
             active_tab_count,
             used_human_os_foreground_window,
             source_of_truth: "chrome.tabs.query via normal Synapse Chrome bridge".to_owned(),
-            mutation: mutation,
+            mutation,
             tabs,
             tabs_omitted: 0,
         })
@@ -12064,7 +12064,7 @@ fn browser_tab_entry(
         index: tab.index,
         target_type: tab.target_type,
         title: tab.title,
-        url: url.clone(),
+        url,
         ready_state: tab.ready_state,
         active: tab.active,
         highlighted: tab.highlighted,
@@ -12409,7 +12409,7 @@ fn browser_download_entry_from_bridge(
         file_size: entry.file_size,
         exists: entry.exists,
         incognito: entry.incognito,
-        referrer: entry.referrer.clone(),
+        referrer: entry.referrer,
     }
 }
 

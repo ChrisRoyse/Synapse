@@ -1066,10 +1066,10 @@ fn browser_dom_response(
         operation,
         source_of_truth: DOM_SOURCE_OF_TRUTH.to_owned(),
         readback_source_of_truth: DOM_READBACK_SOURCE_OF_TRUTH.to_owned(),
-        content: content,
-        locate: locate,
-        inspect: inspect,
-        aria_snapshot: aria_snapshot,
+        content,
+        locate,
+        inspect,
+        aria_snapshot,
         text: None,
         scroll_until_stable: None,
     }
@@ -2064,7 +2064,7 @@ fn assert_count_poll_from_count(
     let pass = apply_negate(base_pass, params.negate);
     Ok(AssertPoll {
         pass,
-        url: url.clone(),
+        url,
         title,
         ready_state,
         match_count,
@@ -2221,7 +2221,7 @@ fn assert_element_poll(
     let pass = apply_negate(base_pass, params.negate);
     Ok(AssertPoll {
         pass,
-        url: url.clone(),
+        url,
         title,
         ready_state,
         match_count,

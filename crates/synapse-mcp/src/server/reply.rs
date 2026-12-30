@@ -267,6 +267,7 @@ impl Reply<'_> {
             "browser_debugger" => Self::evaluated(value),
             "browser_dom" => self.dom(value),
             "browser_nav" => Self::navigated(value),
+            "browser_storage" => self.stored(value),
             "shell" => self.shell(value),
             "health" => self.health(value),
             "steps" => self.steps(value),
@@ -637,7 +638,10 @@ impl Reply<'_> {
                 self.elements(&mut out, std::slice::from_ref(focused), "parent");
             }
         }
-        out.push_str(&observe_warnings(diagnostics));
+        // Files, clipboard and sound are read without looking at any window.
+        if number(window, "hwnd") != Some(0) {
+            out.push_str(&observe_warnings(diagnostics));
+        }
         let silent = fields
             .get("audio")
             .and_then(Value::as_object)
@@ -1061,6 +1065,26 @@ impl Reply<'_> {
             Some(Value::String(text)) => text.clone(),
             Some(value) => value.to_string(),
         })
+    }
+
+    /// What the page has stored, one item per line.
+    fn stored(&self, value: &Value) -> Option<String> {
+        if text(value.as_object()?, "operation") != Some("get") {
+            return None;
+        }
+        let result = value.pointer("/readback/result")?.as_object()?;
+        let mut out = String::new();
+        for item in array(result, "items").iter().filter_map(Value::as_object) {
+            let shown = self
+                .inline("value", item.get("value")?)
+                .or_else(|| item.get("value").and_then(Value::as_str).map(quoted_always));
+            let name = quoted(text(item, "name").unwrap_or_default());
+            let _ = writeln!(out, "{name} = {}", shown.unwrap_or_default());
+        }
+        if out.is_empty() {
+            out.push_str("nothing stored");
+        }
+        Some(out.trim_end().to_owned())
     }
 
     fn navigated(value: &Value) -> Option<String> {
