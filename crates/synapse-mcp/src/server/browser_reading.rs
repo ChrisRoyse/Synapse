@@ -6,7 +6,6 @@ use super::{
 };
 use crate::chrome_debugger_bridge::ChromeDebuggerBridgeError;
 use crate::m1::mcp_error;
-use crate::server::url_redaction::redact_url_for_public_readback;
 use rmcp::{RoleServer, schemars::JsonSchema, service::RequestContext};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -151,27 +150,24 @@ impl SynapseService {
             "offset": params.offset,
             "max_chars": max_chars,
         });
-        let mut response: BrowserTextResponse = self
-            .run_reading_command(
-                TEXT_TOOL,
-                request_context,
-                params.window_hwnd,
-                params.cdp_target_id.as_deref(),
-                details,
-                async |hwnd, target_id: String| {
-                    crate::chrome_debugger_bridge::page_text(
-                        hwnd,
-                        &target_id,
-                        params.selector.as_deref(),
-                        params.offset,
-                        max_chars,
-                    )
-                    .await
-                },
-            )
-            .await?;
-        response.url = redact_url_for_public_readback(&response.url);
-        Ok(response)
+        self.run_reading_command(
+            TEXT_TOOL,
+            request_context,
+            params.window_hwnd,
+            params.cdp_target_id.as_deref(),
+            details,
+            async |hwnd, target_id: String| {
+                crate::chrome_debugger_bridge::page_text(
+                    hwnd,
+                    &target_id,
+                    params.selector.as_deref(),
+                    params.offset,
+                    max_chars,
+                )
+                .await
+            },
+        )
+        .await
     }
 
     pub(super) async fn browser_scroll_until_stable(
@@ -202,21 +198,17 @@ impl SynapseService {
         });
         // Scrolling makes the page load content, so operator panic must stop it.
         super::operator_panic_boundary::ensure_mcp_mutation("browser_scroll_before_bridge")?;
-        let mut response: BrowserScrollUntilStableResponse = self
-            .run_reading_command(
-                SCROLL_TOOL,
-                request_context,
-                params.window_hwnd,
-                params.cdp_target_id.as_deref(),
-                command.clone(),
-                async |hwnd, target_id: String| {
-                    crate::chrome_debugger_bridge::scroll_until_stable(hwnd, &target_id, command)
-                        .await
-                },
-            )
-            .await?;
-        response.url = redact_url_for_public_readback(&response.url);
-        Ok(response)
+        self.run_reading_command(
+            SCROLL_TOOL,
+            request_context,
+            params.window_hwnd,
+            params.cdp_target_id.as_deref(),
+            command.clone(),
+            async |hwnd, target_id: String| {
+                crate::chrome_debugger_bridge::scroll_until_stable(hwnd, &target_id, command).await
+            },
+        )
+        .await
     }
 
     /// Resolves the target with the same ownership rules as `browser_content`,

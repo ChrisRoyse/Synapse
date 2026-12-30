@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-element-matches-v10";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-full-readback-v11";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -19342,7 +19342,7 @@ function runAriaSnapshotInPage(request) {
     const inputType = controlInputType(element);
     const autocomplete = stringOrNull(element.getAttribute("autocomplete"));
     const controlId = stringOrNull(element.id);
-    const sensitive = controlValueIsSensitive(inputType, autocomplete, name, controlId, rawValue);
+    const sensitive = controlValueIsSensitive(inputType, autocomplete);
     const hasRawValue = rawValue != null && String(rawValue).length > 0;
     nodes.push({
       element_id: path,
@@ -19487,42 +19487,9 @@ function runAriaSnapshotInPage(request) {
       );
   }
 
-  function nameLooksSecret(text) {
-    if (!text) {
-      return false;
-    }
-    // Case-insensitive; optional separators so api_key/api-key/apiKey/apikey match.
-    // Substring (not word-bounded): over-redaction is acceptable, under-redaction is not.
-    return /password|passwd|pwd|secret|token|api[-_ ]?key|apikey|auth|bearer|credential|private[-_ ]?key|cvv|cvc|card[-_ ]?number|ccnumber|otp|one[-_ ]?time|passcode|pin|session[-_ ]?id|csrf/i.test(
-      String(text)
-    );
-  }
-
-  function valueIsHighEntropyToken(value) {
-    const text = String(value ?? "").trim();
-    if (text.length < 16 || /\s/.test(text)) {
-      return false;
-    }
-    return /[A-Za-z]/.test(text) && /[0-9]/.test(text);
-  }
-
-  function controlValueIsSensitive(inputType, autocomplete, name, controlId, rawValue) {
-    const type = String(inputType || "").toLowerCase();
-    if (type === "password" || type === "hidden") {
-      return true;
-    }
-    if (autocompleteIsSensitive(autocomplete)) {
-      return true;
-    }
-    if (nameLooksSecret(name) || nameLooksSecret(controlId)) {
-      return true;
-    }
-    // Ambiguous/unknown metadata + a token-like value fails closed (redact).
-    const metadataKnown = Boolean(inputType) || Boolean(autocomplete);
-    if (!metadataKnown && rawValue != null && valueIsHighEntropyToken(rawValue)) {
-      return true;
-    }
-    return false;
+  // Passwords, one-time codes and card fields. Everything else is for the agent to read.
+  function controlValueIsSensitive(inputType, autocomplete) {
+    return String(inputType || "").toLowerCase() === "password" || autocompleteIsSensitive(autocomplete);
   }
 
   function nonReversibleValueHash(value) {

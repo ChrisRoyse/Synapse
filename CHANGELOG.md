@@ -12,6 +12,9 @@
 
 ## Unreleased
 
+- Agents see full page addresses and titles, file paths, clipboard text, stored page
+  data and form values. They used to be hidden or cut to `https://site/redacted`.
+  Password, one-time-code and card fields and login cookie values stay hidden.
 - Replies are compact plain text instead of JSON (#2285): everything an agent can act
   on, each fact once, no empty or provenance fields, and no length cap. An action
   reports what it changed on the page instead of the whole page before and after; an

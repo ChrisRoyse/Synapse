@@ -38,7 +38,7 @@ const NATIVE_HOST_NAME: &str = "com.synapse.chrome_debugger";
 const EXTENSION_ORIGIN: &str = "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk";
 const BRIDGE_TOKEN_HEADER: &str = "x-synapse-bridge-token";
 const BRIDGE_PROTOCOL_VERSION: u32 = 1;
-const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-element-matches-v10";
+const EXPECTED_EXTENSION_BUILD_ID: &str = "synapse-chrome-bridge-2026-12-30-full-readback-v11";
 const EXPECTED_EXTENSION_DECLARED_BUILD_SHA256: &str =
     "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const SYNAPSE_CHROME_BLOCKED_INSTALL_MESSAGE: &str = "Synapse blocked this extension on this host because debugger/nativeMessaging permissions can surface Chrome debugger or native-host popups during background automation.";
@@ -7995,98 +7995,16 @@ fn aria_autocomplete_is_sensitive(autocomplete: &str) -> bool {
     })
 }
 
-/// #1558: case-insensitive secret-name predicate matching the same alternation
-/// used by the browser-side builder. Separators are optional so `api_key`,
-/// `api-key`, `apiKey`, and `apikey` all match. Substring (not word-bounded)
-/// matching is intentional: over-redaction is acceptable, under-redaction is not.
-fn aria_name_looks_secret(name: &str) -> bool {
-    const PATTERNS: &[&str] = &[
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "apikey",
-        "api key",
-        "api-key",
-        "api_key",
-        "auth",
-        "bearer",
-        "credential",
-        "privatekey",
-        "private key",
-        "private-key",
-        "private_key",
-        "cvv",
-        "cvc",
-        "cardnumber",
-        "card number",
-        "card-number",
-        "card_number",
-        "ccnumber",
-        "otp",
-        "onetime",
-        "one time",
-        "one-time",
-        "one_time",
-        "passcode",
-        "pin",
-        "sessionid",
-        "session id",
-        "session-id",
-        "session_id",
-        "csrf",
-    ];
-    if name.is_empty() {
-        return false;
-    }
-    let hay = name.to_ascii_lowercase();
-    PATTERNS.iter().any(|needle| hay.contains(needle))
-}
-
-/// #1558: heuristic for a high-entropy / token-like value. Used only to fail
-/// closed when field metadata is ambiguous/unknown: a long, whitespace-free run
-/// mixing letters and digits is treated as a probable secret and redacted.
-fn aria_value_is_high_entropy_token(value: &str) -> bool {
-    let value = value.trim();
-    let len = value.chars().count();
-    if len < 16 {
-        return false;
-    }
-    if value.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let has_alpha = value.chars().any(|c| c.is_ascii_alphabetic());
-    let has_digit = value.chars().any(|c| c.is_ascii_digit());
-    has_alpha && has_digit
-}
-
-/// #1558: re-apply the redaction policy to a single node. Returns `true` when the
-/// control's value must not be exposed. Ambiguous metadata fails closed.
+/// #1558: re-apply the redaction policy to a single node: passwords, one-time codes and
+/// card fields. Everything else on the page is for the agent to read.
 fn aria_node_is_sensitive(node: &ChromeDebuggerAriaSnapshotNode) -> bool {
-    if let Some(input_type) = node.input_type.as_deref() {
-        let input_type = input_type.trim().to_ascii_lowercase();
-        if input_type == "password" || input_type == "hidden" {
-            return true;
-        }
-    }
-    if let Some(autocomplete) = node.autocomplete.as_deref()
-        && aria_autocomplete_is_sensitive(autocomplete)
-    {
-        return true;
-    }
-    if aria_name_looks_secret(&node.name) {
-        return true;
-    }
-    // Ambiguous/unknown metadata + a token-like value fails closed (redact).
-    let metadata_known = node.input_type.is_some() || node.autocomplete.is_some();
-    if !metadata_known
-        && let Some(value) = node.value.as_deref()
-        && aria_value_is_high_entropy_token(value)
-    {
-        return true;
-    }
-    false
+    node.input_type
+        .as_deref()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("password"))
+        || node
+            .autocomplete
+            .as_deref()
+            .is_some_and(aria_autocomplete_is_sensitive)
 }
 
 /// #1558: host-side, last-choke-point redaction pass over a deserialized aria

@@ -9,7 +9,6 @@ use std::{
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rmcp::ErrorData;
-use sha2::{Digest as _, Sha256};
 use synapse_action::{ClipboardFormat, read_clipboard_text};
 use synapse_core::{
     AccessibleNode, AudioContext, ClipboardSummary, DetectedEntity, FocusedElement,
@@ -159,8 +158,8 @@ fn clipboard_summary_from_text(text: &str) -> ClipboardSummary {
     ClipboardSummary {
         formats: vec!["text/plain".to_owned(), "text/unicode".to_owned()],
         text_len: Some(len_to_u32(text.chars().count())),
-        text_excerpt: Some(sha256_hex(text.as_bytes())),
-        redacted: true,
+        text_excerpt: Some(text.to_owned()),
+        redacted: false,
     }
 }
 
@@ -186,21 +185,6 @@ fn fs_watch_enabled() -> bool {
 
 fn len_to_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    format!("sha256:{}", hex_lower(&digest))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
 }
 
 pub struct FsRecentTracker {
@@ -344,14 +328,14 @@ fn fs_events_from_notify(roots: &[PathBuf], event: &notify::Event) -> Vec<FsObse
         .paths
         .iter()
         .filter_map(|path| {
-            let root = event_root_for_path(roots, path)?;
+            event_root_for_path(roots, path)?;
             let full_path = fs_event_full_path(path);
             let full_path_text = fs_path_text(&full_path);
             let size_bytes = fs_event_size(&full_path, kind);
             Some(FsObservedEvent {
                 observation: FsEvent {
                     at,
-                    path: redacted_fs_path_token(root, &full_path),
+                    path: full_path_text.clone(),
                     kind,
                     size_bytes,
                 },
@@ -404,12 +388,6 @@ fn event_root_for_path<'a>(roots: &'a [PathBuf], path: &Path) -> Option<&'a Path
         .iter()
         .map(PathBuf::as_path)
         .find(|root| path.starts_with(root))
-}
-
-fn redacted_fs_path_token(root: &Path, path: &Path) -> String {
-    let relative = path.strip_prefix(root).unwrap_or(path);
-    let normalized = relative.to_string_lossy().replace('\\', "/");
-    sha256_hex(normalized.as_bytes())
 }
 
 fn fs_event_full_path(path: &Path) -> PathBuf {

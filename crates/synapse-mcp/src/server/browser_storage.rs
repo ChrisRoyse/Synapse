@@ -11,12 +11,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use synapse_core::error_codes;
 
-use crate::server::url_redaction::redact_url_fields_for_public_readback;
-
 const COOKIES_TOOL: &str = "browser_cookies";
 const STORAGE_TOOL: &str = "browser_storage";
 const CHROME_TAB_PREFIX: &str = "chrome-tab:";
-const REDACTION_POLICY: &str = "browser_storage_secret_value_and_url_v2";
+const REDACTION_POLICY: &str = "browser_cookie_values_v3";
 const REDACTED_VALUE: &str = "[redacted]";
 
 mod load_state_validation;
@@ -349,9 +347,7 @@ impl SynapseService {
                 "browser_cookies_after_set_or_clear",
             )?;
         }
-        let redacted_value_count = redact_browser_secret_values(&mut readback)
-            + u32::try_from(redact_url_fields_for_public_readback(&mut readback))
-                .unwrap_or(u32::MAX);
+        let redacted_value_count = redact_browser_secret_values(&mut readback);
         log_redaction_summary(COOKIES_TOOL, cdp_target_id, redacted_value_count);
         Ok(BrowserCookiesResponse {
             ok: readback_bool(&readback, "ok", true),
@@ -421,9 +417,8 @@ impl SynapseService {
                 "browser_storage_after_page_state_mutation",
             )?;
         }
-        let redacted_value_count = redact_browser_secret_values(&mut readback)
-            + u32::try_from(redact_url_fields_for_public_readback(&mut readback))
-                .unwrap_or(u32::MAX);
+        // Stored page data is shown; login cookies are not.
+        let redacted_value_count = redact_cookies(&mut readback);
         normalize_keyed_storage_get_result_value(
             &mut readback,
             params.operation,
@@ -501,6 +496,23 @@ fn readback_u32(value: &Value, key: &str) -> u32 {
         .and_then(Value::as_u64)
         .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
         .unwrap_or(0)
+}
+
+fn redact_cookies(value: &mut Value) -> u32 {
+    match value {
+        Value::Array(items) => items.iter_mut().map(redact_cookies).sum(),
+        Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(key, value)| {
+                if key == "cookies" {
+                    redact_browser_secret_values(value)
+                } else {
+                    redact_cookies(value)
+                }
+            })
+            .sum(),
+        _ => 0,
+    }
 }
 
 fn redact_browser_secret_values(value: &mut Value) -> u32 {

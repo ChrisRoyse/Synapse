@@ -888,7 +888,7 @@ impl Reply<'_> {
                 let _ = write!(line, " {}", quoted_always(title));
             }
             if let Some(url) = text(tab, "url") {
-                let _ = write!(line, " {url}");
+                let _ = write!(line, " {}", quoted(url));
             }
             push_line(&mut out, 0, &line);
         }
@@ -981,8 +981,9 @@ impl Reply<'_> {
                 && let Some(body) = text(page, key)
             {
                 let mut out = format!(
-                    "{}\n",
-                    quoted_always(text(page, "title").unwrap_or_default())
+                    "{} {}\n",
+                    quoted_always(text(page, "title").unwrap_or_default()),
+                    quoted(text(page, "url").unwrap_or_default())
                 );
                 push_text(&mut out, body);
                 out.push_str(&self.rest(
@@ -1039,8 +1040,9 @@ impl Reply<'_> {
         }
         let _ = write!(
             out,
-            "\n{}",
-            quoted_always(text(shot, "title").unwrap_or_default())
+            "\n{} {}",
+            quoted_always(text(shot, "title").unwrap_or_default()),
+            quoted(text(shot, "url").unwrap_or_default())
         );
         if let Some(count) = number(shot, "mask_count").filter(|count| *count > 0) {
             let _ = write!(out, "\n{count} masked areas");
@@ -1071,7 +1073,7 @@ impl Reply<'_> {
             out,
             " {} {}",
             quoted_always(text(page, "after_title").unwrap_or_default()),
-            text(page, "after_url").unwrap_or_default()
+            quoted(text(page, "after_url").unwrap_or_default())
         );
         Some(out)
     }
@@ -1360,7 +1362,7 @@ impl Reply<'_> {
         if fields.contains_key("url_before") {
             if let Some(url) = text(fields, "url") {
                 let title = quoted_always(text(fields, "title").unwrap_or_default());
-                let _ = write!(out, "\nnow at {title} {url}");
+                let _ = write!(out, "\nnow at {title} {}", quoted(url));
             }
             let lines = array(fields, "added")
                 .iter()
@@ -1501,6 +1503,11 @@ fn quoted_always(text: &str) -> String {
 }
 
 fn quoted(text: &str) -> String {
+    // A `data:` address contains the whole document; its start is enough to know it.
+    if text.starts_with("data:") && text.len() > 200 {
+        let start = text.chars().take(80).collect::<String>();
+        return format!("{start}... ({} characters)", text.len());
+    }
     if text.is_empty() || text.contains(char::is_whitespace) || text.contains('=') {
         quoted_always(text)
     } else {

@@ -19,7 +19,6 @@ use super::{
     session_registry::{SessionRegistryRead, unix_time_ms_now},
     target_claims::{self, TargetClaimRead},
     tool, tool_router,
-    url_redaction::redact_url_for_public_readback,
 };
 
 const SESSION_LIST_SOURCE_OF_TRUTH: &str =
@@ -934,8 +933,8 @@ fn persisted_cdp_target_owner_readback(
         chrome_window_id: row.owner.chrome_window_id,
         capture_window_hwnd: row.owner.capture_window_hwnd,
         cdp_target_id: row.owner.cdp_target_id,
-        requested_url: redact_url_for_public_readback(&row.owner.requested_url),
-        target_url: redact_url_for_public_readback(&row.owner.target_url),
+        requested_url: row.owner.requested_url.clone(),
+        target_url: row.owner.target_url.clone(),
         created_at_unix_ms: row.owner.created_at_unix_ms,
         target_live,
         cleanup_action,

@@ -30,7 +30,6 @@ use super::{
     SharedCdpTargetOwners, SharedSessionTargets, SynapseService,
     session_registry::{SharedSessionRegistry, unix_time_ms_now},
     target_claims::{self, SharedTargetClaims, TargetClaimCleanupReport},
-    url_redaction::redact_url_for_public_readback,
 };
 
 const MCP_SESSION_STORE_PREFIX: &str = "mcp/session/v1/";
@@ -1879,8 +1878,8 @@ fn session_cdp_target_owner_readback(
         window_hwnd: owner.window_hwnd,
         endpoint: owner.endpoint,
         cdp_target_id: owner.cdp_target_id,
-        requested_url: redact_url_for_public_readback(&owner.requested_url),
-        target_url: redact_url_for_public_readback(&owner.target_url),
+        requested_url: owner.requested_url.clone(),
+        target_url: owner.target_url.clone(),
         created_at_unix_ms: owner.created_at_unix_ms,
     }
 }

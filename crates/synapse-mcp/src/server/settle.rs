@@ -15,10 +15,7 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use synapse_core::error_codes;
 
-use super::{
-    ErrorData, SessionTarget, SynapseService, mcp_error,
-    url_redaction::redact_url_for_public_readback,
-};
+use super::{ErrorData, SessionTarget, SynapseService, mcp_error};
 use crate::m1::SetTargetParam;
 
 const DEFAULT_QUIET_MS: u64 = 500;
@@ -344,7 +341,7 @@ impl SynapseService {
         };
         let baseline = baseline.unwrap_or_else(|| current.clone());
         let (added, removed) = difference(&baseline.lines, &current.lines);
-        let redact = |url: &Option<String>| url.as_deref().map(redact_url_for_public_readback);
+        let redact = |url: &Option<String>| url.clone();
         Ok(SettleReport {
             settled,
             timed_out: !settled,

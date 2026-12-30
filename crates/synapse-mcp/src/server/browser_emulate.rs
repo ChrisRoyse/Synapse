@@ -11,7 +11,6 @@ use super::{
     tool, tool_router,
 };
 use crate::m1::mcp_error;
-use crate::server::url_redaction::redact_url_for_public_readback;
 use rmcp::{RoleServer, schemars::JsonSchema, service::RequestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1306,7 +1305,7 @@ async fn bridge_background_render(
 
 fn redact_result_url(mut result: Value) -> Value {
     if let Some(url) = result.get("url").and_then(Value::as_str) {
-        result["url"] = json!(redact_url_for_public_readback(url));
+        result["url"] = json!(url.to_owned());
     }
     result
 }

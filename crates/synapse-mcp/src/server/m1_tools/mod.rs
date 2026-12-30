@@ -48,10 +48,6 @@ use crate::server::target_claims::{
     TargetClaimParams, TargetClaimResponse, TargetClaimStatusParams, TargetClaimStatusResponse,
     TargetClaimTargetParam, TargetReleaseParams, TargetReleaseResponse,
 };
-use crate::server::url_redaction::{
-    redact_title_for_public_url_readback, redact_url_for_public_readback,
-    redact_url_opt_for_public_readback,
-};
 use base64::Engine as _;
 use rmcp::schemars::JsonSchema;
 use rmcp::{RoleServer, model::ErrorCode, service::RequestContext};
@@ -2167,7 +2163,7 @@ impl SynapseService {
             cdp_target_id: captured.target_id,
             tab_id: captured.tab_id,
             chrome_window_id: captured.chrome_window_id,
-            url: redact_url_for_public_readback(&captured.url),
+            url: captured.url.clone(),
             title: captured.title,
             landscape: captured.landscape,
             print_background: captured.print_background,
@@ -2902,7 +2898,7 @@ impl SynapseService {
                 operation: validated.params.operation,
                 source_of_truth: BROWSER_NAV_SOURCE_OF_TRUTH.to_owned(),
                 readback_source_of_truth: BROWSER_NAV_READBACK_SOURCE_OF_TRUTH.to_owned(),
-                navigation: redact_cdp_navigate_tab_response_urls(navigation),
+                navigation: navigation,
             })
             .map_err(|error| {
                 browser_nav_delegate_error(
@@ -3486,7 +3482,7 @@ impl SynapseService {
             operation,
             source_of_truth: BROWSER_WAIT_FACADE_SOURCE_OF_TRUTH.to_owned(),
             readback_source_of_truth: BROWSER_WAIT_FACADE_READBACK_SOURCE_OF_TRUTH.to_owned(),
-            wait: redact_browser_wait_response_urls(response.0),
+            wait: response.0,
         }))
     }
 
@@ -6788,8 +6784,8 @@ impl SynapseService {
             chrome_window_id,
             capture_window_hwnd: None,
             cdp_target_id: cdp_target_id.clone(),
-            requested_url: redact_url_for_public_readback(requested_url),
-            target_url: redact_url_for_public_readback(&opened.url),
+            requested_url: requested_url.to_owned(),
+            target_url: opened.url.clone(),
             created_at_unix_ms: unix_ms_now(),
         })?;
         let current = TargetWire::Cdp {
@@ -6841,11 +6837,11 @@ impl SynapseService {
             human_os_foreground_after_hwnd,
             target_active: opened.target_active,
             target_highlighted: opened.target_highlighted,
-            requested_url: redact_url_for_public_readback(requested_url),
+            requested_url: requested_url.to_owned(),
             cdp_target_id,
             target_type: opened.target_type,
             target_title: opened.title,
-            target_url: redact_url_for_public_readback(&opened.url),
+            target_url: opened.url.clone(),
             target_attached: opened.target_attached,
             target_count_before: opened.target_count_before,
             target_count_after: opened.target_count_after,
@@ -6902,7 +6898,7 @@ impl SynapseService {
                 tab_id: None,
                 chrome_window_id: None,
                 target_type: target.target_type.clone(),
-                url: redact_url_for_public_readback(&target.url),
+                url: target.url.clone(),
                 title: target.title.clone(),
                 ready_state: String::new(),
                 active: false,
@@ -6985,7 +6981,7 @@ impl SynapseService {
             tab_id: Some(info.tab_id),
             chrome_window_id: info.chrome_window_id,
             target_type: info.target_type,
-            url: redact_url_for_public_readback(&info.url),
+            url: info.url.clone(),
             title: info.title,
             ready_state: info.ready_state,
             active: info.active,
@@ -7464,7 +7460,7 @@ impl SynapseService {
                     Some(BrowserTabsMutation {
                         operation: BrowserTabsOperation::New,
                         requested_cdp_target_id: None,
-                        requested_url: Some(redact_url_for_public_readback(&url)),
+                        requested_url: Some(url.clone()),
                         previous: opened.previous,
                         current: Some(opened.current),
                         selected_tab: None,
@@ -7714,7 +7710,7 @@ impl SynapseService {
             active_tab_count,
             used_human_os_foreground_window,
             source_of_truth: "chrome.tabs.query via normal Synapse Chrome bridge".to_owned(),
-            mutation: mutation.map(redact_browser_tabs_mutation_urls),
+            mutation: mutation,
             tabs,
             tabs_omitted: 0,
         })
@@ -7905,7 +7901,7 @@ impl SynapseService {
                     evaluated.scope
                 },
                 element_id: None,
-                url: redact_url_for_public_readback(&evaluated.url),
+                url: evaluated.url.clone(),
                 title: evaluated.title,
                 ready_state: evaluated.ready_state,
                 result_type: evaluated.result_type,
@@ -8023,7 +8019,7 @@ impl SynapseService {
             cdp_target_id: evaluated.target_id,
             scope: scope.to_owned(),
             element_id: element_id.map(ToOwned::to_owned),
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             result_type: evaluated.result_type,
@@ -8175,7 +8171,7 @@ impl SynapseService {
                     binding_active: result.binding_active,
                     active_binding_count: result.active_binding_count,
                     active_binding_names: result.active_binding_names,
-                    url: redact_url_for_public_readback(&result.url),
+                    url: result.url.clone(),
                     title: result.title,
                     ready_state: result.ready_state,
                     calls: result
@@ -8354,7 +8350,7 @@ impl SynapseService {
             binding_active: read.binding_active,
             active_binding_count: read.active_binding_count,
             active_binding_names: read.active_binding_names,
-            url: redact_url_for_public_readback(&state.url),
+            url: state.url.clone(),
             title: state.title,
             ready_state: state.ready_state,
             calls: read
@@ -8479,7 +8475,7 @@ impl SynapseService {
                     world_name: params.world_name.clone(),
                     include_command_line_api: params.include_command_line_api,
                     run_immediately: params.run_immediately,
-                    url: redact_url_for_public_readback(&result.url),
+                    url: result.url.clone(),
                     title: result.title,
                     ready_state: result.ready_state,
                     readback_backend: if result.readback_backend.trim().is_empty() {
@@ -8594,7 +8590,7 @@ impl SynapseService {
             world_name: params.world_name.clone(),
             include_command_line_api: params.include_command_line_api,
             run_immediately: params.run_immediately,
-            url: redact_url_for_public_readback(&result.state.url),
+            url: result.state.url.clone(),
             title: result.state.title,
             ready_state: result.state.ready_state,
             readback_backend:
@@ -8729,13 +8725,13 @@ impl SynapseService {
                     cdp_target_id: evaluated.target_id,
                     tag_name: payload.tag_name,
                     source_kind: payload.source_kind,
-                    requested_url: redact_url_opt_for_public_readback(payload.requested_url),
-                    resolved_url: redact_url_opt_for_public_readback(payload.resolved_url),
+                    requested_url: payload.requested_url,
+                    resolved_url: payload.resolved_url,
                     path: source.path.clone(),
                     script_type: script_type.map(ToOwned::to_owned),
                     content_len: payload.content_len,
                     element_marker: payload.element_marker,
-                    url: redact_url_for_public_readback(&evaluated.url),
+                    url: evaluated.url.clone(),
                     title: evaluated.title,
                     ready_state: evaluated.ready_state,
                     readback_backend: "chrome.debugger.Runtime.evaluate+tag.onload/onerror"
@@ -8830,13 +8826,13 @@ impl SynapseService {
             cdp_target_id: evaluated.target_id,
             tag_name: payload.tag_name,
             source_kind: payload.source_kind,
-            requested_url: redact_url_opt_for_public_readback(payload.requested_url),
-            resolved_url: redact_url_opt_for_public_readback(payload.resolved_url),
+            requested_url: payload.requested_url,
+            resolved_url: payload.resolved_url,
             path: source.path.clone(),
             script_type: script_type.map(ToOwned::to_owned),
             content_len: payload.content_len,
             element_marker: payload.element_marker,
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             readback_backend: "Runtime.evaluate+tag.onload/onerror".to_owned(),
@@ -8932,7 +8928,7 @@ impl SynapseService {
                     polling_interval_ms: wait.polling_interval_ms,
                     poll_count: waited.poll_count,
                     observed_text_len: waited.observed_text_len,
-                    url: redact_url_for_public_readback(&waited.url),
+                    url: waited.url.clone(),
                     title: waited.title,
                     ready_state: waited.ready_state,
                     readback_backend: waited.readback_backend,
@@ -8999,7 +8995,7 @@ impl SynapseService {
             polling_interval_ms: wait.polling_interval_ms,
             poll_count: payload.poll_count,
             observed_text_len: payload.observed_text_len,
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             readback_backend: "Runtime.evaluate(browser_wait_for)".to_owned(),
@@ -9095,7 +9091,7 @@ impl SynapseService {
                     in_flight_requests: waited.in_flight_requests,
                     network_idle_quiet_ms: waited.network_idle_quiet_ms,
                     lifecycle_network_idle_seen: waited.lifecycle_network_idle_seen,
-                    url: redact_url_for_public_readback(&waited.url),
+                    url: waited.url.clone(),
                     title: waited.title,
                     ready_state: waited.ready_state,
                     readback_backend: waited.readback_backend,
@@ -9150,7 +9146,7 @@ impl SynapseService {
             in_flight_requests: waited.in_flight_requests,
             network_idle_quiet_ms: waited.network_idle_quiet_ms,
             lifecycle_network_idle_seen: waited.lifecycle_network_idle_seen,
-            url: redact_url_for_public_readback(&waited.url),
+            url: waited.url.clone(),
             title: waited.title,
             ready_state: waited.ready_state,
             readback_backend:
@@ -9244,7 +9240,7 @@ impl SynapseService {
                     polling_interval_ms: wait.polling_interval_ms,
                     poll_count: waited.poll_count,
                     navigation_event_count: waited.navigation_event_count,
-                    url: redact_url_for_public_readback(&waited.url),
+                    url: waited.url.clone(),
                     title: waited.title,
                     ready_state: waited.ready_state,
                     readback_backend: waited.readback_backend,
@@ -9296,7 +9292,7 @@ impl SynapseService {
             polling_interval_ms: wait.polling_interval_ms,
             poll_count: waited.poll_count,
             navigation_event_count: waited.navigation_event_count,
-            url: redact_url_for_public_readback(&waited.url),
+            url: waited.url.clone(),
             title: waited.title,
             ready_state: waited.ready_state,
             readback_backend: "Page.frameNavigated + page-state polling(browser_wait_for_url)"
@@ -9799,7 +9795,7 @@ impl SynapseService {
                     truncated: waited.truncated,
                     element_id: waited.element_id,
                     frame: waited.frame.map(browser_chrome_bridge_located_frame),
-                    url: redact_url_for_public_readback(&waited.url),
+                    url: waited.url.clone(),
                     title: waited.title,
                     readback_backend: waited.readback_backend,
                     backend_tier_used: "chrome_tabs_extension".to_owned(),
@@ -9857,7 +9853,7 @@ impl SynapseService {
                     truncated: poll.truncated,
                     element_id: poll.element_id,
                     frame: poll.frame,
-                    url: redact_url_for_public_readback(&poll.url),
+                    url: poll.url.clone(),
                     title: poll.title,
                     readback_backend:
                         "cdp_locate + Runtime.callFunctionOn(browser_wait_for_selector)".to_owned(),
@@ -9984,7 +9980,7 @@ impl SynapseService {
                     value_type: waited.value_type,
                     value_description: waited.value_description,
                     unserializable_value: waited.unserializable_value,
-                    url: redact_url_for_public_readback(&waited.url),
+                    url: waited.url.clone(),
                     title: waited.title,
                     ready_state: waited.ready_state,
                     readback_backend: waited.readback_backend,
@@ -10062,7 +10058,7 @@ impl SynapseService {
             value_type: payload.value_type,
             value_description: payload.value_description,
             unserializable_value: payload.unserializable_value,
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             readback_backend: "Runtime.evaluate(browser_wait_for_function)".to_owned(),
@@ -10127,7 +10123,7 @@ impl SynapseService {
                     endpoint: "chrome-extension://leoocgnkjnplbfdbklajepahofecgfbk/chrome.tabs"
                         .to_owned(),
                     cdp_target_id: content.target_id,
-                    url: redact_url_for_public_readback(&content.url),
+                    url: content.url.clone(),
                     title: content.title,
                     ready_state: content.ready_state,
                     html: content.html,
@@ -10190,7 +10186,7 @@ impl SynapseService {
             transport: "raw_cdp".to_owned(),
             endpoint,
             cdp_target_id: evaluated.target_id,
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             html: payload.html,
@@ -10275,9 +10271,9 @@ impl SynapseService {
                         .map(|value| value.to_string())
                         .unwrap_or_else(|| "0".to_owned()),
                     html_len: set.html_len,
-                    before_url: redact_url_for_public_readback(&set.before_url),
+                    before_url: set.before_url.clone(),
                     before_title: set.before_title,
-                    after_url: redact_url_for_public_readback(&set.after_url),
+                    after_url: set.after_url.clone(),
                     after_title: set.after_title,
                     ready_state: set.ready_state,
                     history_current_index: set.history_current_index,
@@ -10285,12 +10281,12 @@ impl SynapseService {
                     seeded_url: if set.seeded_url.is_empty() {
                         None
                     } else {
-                        Some(redact_url_for_public_readback(&set.seeded_url))
+                        Some(set.seeded_url.clone())
                     },
                     seeded_from_url: if set.seeded_from_url.is_empty() {
                         None
                     } else {
-                        Some(redact_url_for_public_readback(&set.seeded_from_url))
+                        Some(set.seeded_from_url.clone())
                     },
                     seeded_reason: if set.seeded_reason.is_empty() {
                         None
@@ -10341,9 +10337,9 @@ impl SynapseService {
             cdp_target_id: set.target_id,
             frame_id: set.frame_id,
             html_len: set.html_len,
-            before_url: redact_url_for_public_readback(&set.before.url),
+            before_url: set.before.url.clone(),
             before_title: set.before.title,
-            after_url: redact_url_for_public_readback(&set.after.url),
+            after_url: set.after.url.clone(),
             after_title: set.after.title,
             ready_state: set.after.ready_state,
             history_current_index: set.after.history_current_index,
@@ -10554,7 +10550,7 @@ impl SynapseService {
             endpoint,
             cdp_target_id: evaluated.target_id,
             element_id: element_id.to_owned(),
-            url: redact_url_for_public_readback(&evaluated.url),
+            url: evaluated.url.clone(),
             title: evaluated.title,
             ready_state: evaluated.ready_state,
             element: inspection,
@@ -10630,7 +10626,7 @@ impl SynapseService {
             endpoint: "chrome_bridge".to_owned(),
             cdp_target_id: inspected.target_id,
             element_id: element_id.to_owned(),
-            url: redact_url_for_public_readback(&inspected.url),
+            url: inspected.url.clone(),
             title: inspected.title,
             ready_state: inspected.ready_state,
             element,
@@ -10888,7 +10884,7 @@ impl SynapseService {
                     element_ids: located.element_ids,
                     elements: located.elements,
                     frame: located.frame.map(browser_chrome_bridge_located_frame),
-                    url: redact_url_for_public_readback(&located.url),
+                    url: located.url.clone(),
                     title: located.title,
                     readback_backend: located.readback_backend,
                     required_foreground: false,
@@ -10924,10 +10920,7 @@ impl SynapseService {
                 element_ids: Vec::new(),
                 elements: Vec::new(),
                 frame,
-                url: scope
-                    .page_url
-                    .map(|url| redact_url_for_public_readback(&url))
-                    .unwrap_or_default(),
+                url: scope.page_url.unwrap_or_default(),
                 title: scope.page_title.unwrap_or_default(),
                 readback_backend: "Page.getFrameTree frame locator".to_owned(),
                 required_foreground: false,
@@ -10985,7 +10978,7 @@ impl SynapseService {
             element_ids,
             elements: Vec::new(),
             frame: scope.frame_readback,
-            url: redact_url_for_public_readback(&located.url),
+            url: located.url.clone(),
             title: located.title,
             readback_backend: readback_backend.to_owned(),
             required_foreground: false,
@@ -11069,8 +11062,8 @@ impl SynapseService {
             chrome_window_id: None,
             capture_window_hwnd: None,
             cdp_target_id: cdp_target_id.clone(),
-            requested_url: redact_url_for_public_readback(requested_url),
-            target_url: redact_url_for_public_readback(&opened.target.url),
+            requested_url: requested_url.to_owned(),
+            target_url: opened.target.url.clone(),
             created_at_unix_ms: unix_ms_now(),
         })?;
         let current = TargetWire::Cdp {
@@ -11109,11 +11102,11 @@ impl SynapseService {
             human_os_foreground_after_hwnd,
             target_active: false,
             target_highlighted: false,
-            requested_url: redact_url_for_public_readback(requested_url),
+            requested_url: requested_url.to_owned(),
             cdp_target_id,
             target_type: opened.target.target_type,
             target_title: opened.target.title,
-            target_url: redact_url_for_public_readback(&opened.target.url),
+            target_url: opened.target.url.clone(),
             target_attached: opened.target.attached,
             target_count_before: opened.target_count_before,
             target_count_after: opened.target_count_after,
@@ -11446,39 +11439,37 @@ impl SynapseService {
                 after_url = %navigated.after.url,
                 "readback=Page.getNavigationHistory+Runtime.evaluate outcome=target_navigated"
             );
-            return Ok(redact_cdp_navigate_tab_response_urls(
-                CdpNavigateTabResponse {
-                    session_id: session_id.to_owned(),
-                    window_hwnd,
-                    transport: "raw_cdp".to_owned(),
-                    endpoint,
-                    cdp_target_id: navigated.target_id,
-                    action,
-                    requested_url: navigated.requested_url,
-                    before_url: navigated.before.url,
-                    before_title: navigated.before.title,
-                    after_url: navigated.after.url,
-                    after_title: navigated.after.title,
-                    ready_state: navigated.after.ready_state,
-                    history_current_index: navigated.after.history_current_index,
-                    history_entry_count: navigated.after.history_entry_count,
-                    history_readback_source: "Page.getNavigationHistory".to_owned(),
-                    readback_backend: "Runtime.evaluate+Page.getNavigationHistory".to_owned(),
-                    navigation_error_text: navigated.navigation_error_text,
-                    is_download: navigated.is_download,
-                    download_status: None,
-                    download_id: None,
-                    download_url: None,
-                    download_final_url: None,
-                    download_filename: None,
-                    download_state: None,
-                    download_match_reason: None,
-                    backend_tier_used: "cdp".to_owned(),
-                    required_foreground: false,
-                    target_candidate_count: 0,
-                    target_selection_reason: "target_id".to_owned(),
-                },
-            ));
+            return Ok(CdpNavigateTabResponse {
+                session_id: session_id.to_owned(),
+                window_hwnd,
+                transport: "raw_cdp".to_owned(),
+                endpoint,
+                cdp_target_id: navigated.target_id,
+                action,
+                requested_url: navigated.requested_url,
+                before_url: navigated.before.url,
+                before_title: navigated.before.title,
+                after_url: navigated.after.url,
+                after_title: navigated.after.title,
+                ready_state: navigated.after.ready_state,
+                history_current_index: navigated.after.history_current_index,
+                history_entry_count: navigated.after.history_entry_count,
+                history_readback_source: "Page.getNavigationHistory".to_owned(),
+                readback_backend: "Runtime.evaluate+Page.getNavigationHistory".to_owned(),
+                navigation_error_text: navigated.navigation_error_text,
+                is_download: navigated.is_download,
+                download_status: None,
+                download_id: None,
+                download_url: None,
+                download_final_url: None,
+                download_filename: None,
+                download_state: None,
+                download_match_reason: None,
+                backend_tier_used: "cdp".to_owned(),
+                required_foreground: false,
+                target_candidate_count: 0,
+                target_selection_reason: "target_id".to_owned(),
+            });
         }
 
         let action_wire = cdp_navigate_action_wire(action);
@@ -11528,39 +11519,37 @@ impl SynapseService {
             history_readback_source = %navigated.history_readback_source,
             "readback=chrome.tabs.get outcome=target_navigated"
         );
-        Ok(redact_cdp_navigate_tab_response_urls(
-            CdpNavigateTabResponse {
-                session_id: session_id.to_owned(),
-                window_hwnd,
-                transport: "chrome_tabs_extension".to_owned(),
-                endpoint,
-                cdp_target_id: navigated.target_id,
-                action,
-                requested_url: navigated.requested_url,
-                before_url: navigated.before_url,
-                before_title: navigated.before_title,
-                after_url: navigated.after_url,
-                after_title: navigated.after_title,
-                ready_state: navigated.ready_state,
-                history_current_index: navigated.history_current_index,
-                history_entry_count: navigated.history_entry_count,
-                history_readback_source: navigated.history_readback_source,
-                readback_backend: navigated.readback_backend,
-                navigation_error_text: navigated.navigation_error_text,
-                is_download: navigated.is_download,
-                download_status: navigated.download_status,
-                download_id: navigated.download_id,
-                download_url: navigated.download_url,
-                download_final_url: navigated.download_final_url,
-                download_filename: navigated.download_filename,
-                download_state: navigated.download_state,
-                download_match_reason: navigated.download_match_reason,
-                backend_tier_used: "chrome_tabs".to_owned(),
-                required_foreground: false,
-                target_candidate_count: navigated.target_candidate_count,
-                target_selection_reason: navigated.target_selection_reason,
-            },
-        ))
+        Ok(CdpNavigateTabResponse {
+            session_id: session_id.to_owned(),
+            window_hwnd,
+            transport: "chrome_tabs_extension".to_owned(),
+            endpoint,
+            cdp_target_id: navigated.target_id,
+            action,
+            requested_url: navigated.requested_url,
+            before_url: navigated.before_url,
+            before_title: navigated.before_title,
+            after_url: navigated.after_url,
+            after_title: navigated.after_title,
+            ready_state: navigated.ready_state,
+            history_current_index: navigated.history_current_index,
+            history_entry_count: navigated.history_entry_count,
+            history_readback_source: navigated.history_readback_source,
+            readback_backend: navigated.readback_backend,
+            navigation_error_text: navigated.navigation_error_text,
+            is_download: navigated.is_download,
+            download_status: navigated.download_status,
+            download_id: navigated.download_id,
+            download_url: navigated.download_url,
+            download_final_url: navigated.download_final_url,
+            download_filename: navigated.download_filename,
+            download_state: navigated.download_state,
+            download_match_reason: navigated.download_match_reason,
+            backend_tier_used: "chrome_tabs".to_owned(),
+            required_foreground: false,
+            target_candidate_count: navigated.target_candidate_count,
+            target_selection_reason: navigated.target_selection_reason,
+        })
     }
 
     #[cfg(windows)]
@@ -11605,7 +11594,7 @@ impl SynapseService {
                 cdp_target_id: activated.target_id,
                 before_active: None,
                 active: true,
-                url: redact_url_for_public_readback(&activated.url),
+                url: activated.url.clone(),
                 title: activated.title,
                 readback_backend: "Target.activateTarget".to_owned(),
                 backend_tier_used: "cdp".to_owned(),
@@ -11675,7 +11664,7 @@ impl SynapseService {
             cdp_target_id: activated.target_id,
             before_active: activated.before_active,
             active: activated.active,
-            url: redact_url_for_public_readback(&activated.url),
+            url: activated.url.clone(),
             title: activated.title,
             readback_backend: activated.readback_backend,
             backend_tier_used: "chrome_tabs".to_owned(),
@@ -12074,90 +12063,14 @@ fn browser_tab_entry(
         chrome_window_id: tab.chrome_window_id,
         index: tab.index,
         target_type: tab.target_type,
-        title: redact_title_for_public_url_readback(&url, tab.title),
-        url: redact_url_for_public_readback(&url),
+        title: tab.title,
+        url: url.clone(),
         ready_state: tab.ready_state,
         active: tab.active,
         highlighted: tab.highlighted,
         pinned: tab.pinned,
         target_attached: tab.target_attached,
     }
-}
-
-fn redact_browser_tabs_mutation_urls(mut mutation: BrowserTabsMutation) -> BrowserTabsMutation {
-    mutation.requested_url = mutation
-        .requested_url
-        .map(|url| redact_url_for_public_readback(&url));
-    mutation.selected_tab = mutation.selected_tab.map(redact_browser_tab_entry_url);
-    mutation.activated_tab = mutation.activated_tab.map(redact_browser_tab_entry_url);
-    mutation
-}
-
-fn redact_browser_tab_entry_url(mut entry: BrowserTabEntry) -> BrowserTabEntry {
-    let url = entry.url;
-    entry.title = redact_title_for_public_url_readback(&url, entry.title);
-    entry.url = redact_url_for_public_readback(&url);
-    entry
-}
-
-fn redact_cdp_navigate_tab_response_urls(
-    mut response: CdpNavigateTabResponse,
-) -> CdpNavigateTabResponse {
-    response.requested_url = redact_url_opt_for_public_readback(response.requested_url);
-    response.before_url = redact_url_for_public_readback(&response.before_url);
-    response.after_url = redact_url_for_public_readback(&response.after_url);
-    response.download_url = redact_url_opt_for_public_readback(response.download_url);
-    response.download_final_url = redact_url_opt_for_public_readback(response.download_final_url);
-    response
-}
-
-fn redact_browser_wait_response_urls(mut response: BrowserWaitResponse) -> BrowserWaitResponse {
-    response.text = response.text.map(|mut value| {
-        value.url = redact_url_for_public_readback(&value.url);
-        value
-    });
-    response.load_state = response.load_state.map(|mut value| {
-        value.url = redact_url_for_public_readback(&value.url);
-        value
-    });
-    response.url = response.url.map(|mut value| {
-        value.url_pattern = redact_url_for_public_readback(&value.url_pattern);
-        value.url = redact_url_for_public_readback(&value.url);
-        value
-    });
-    response.selector = response.selector.map(|mut value| {
-        value.frame = value.frame.map(redact_browser_located_frame_urls);
-        value.url = redact_url_for_public_readback(&value.url);
-        value
-    });
-    response.function = response.function.map(|mut value| {
-        value.url = redact_url_for_public_readback(&value.url);
-        value
-    });
-    response.request = response.request.map(|mut value| {
-        value.url_pattern = redact_url_opt_for_public_readback(value.url_pattern);
-        value.matched_entry = redact_browser_network_wait_entry_urls(value.matched_entry);
-        value
-    });
-    response.response = response.response.map(|mut value| {
-        value.url_pattern = redact_url_opt_for_public_readback(value.url_pattern);
-        value.matched_entry = redact_browser_network_wait_entry_urls(value.matched_entry);
-        value
-    });
-    response
-}
-
-fn redact_browser_network_wait_entry_urls(
-    mut entry: BrowserNetworkWaitEntry,
-) -> BrowserNetworkWaitEntry {
-    entry.url = redact_url_opt_for_public_readback(entry.url);
-    entry.response_url = redact_url_opt_for_public_readback(entry.response_url);
-    entry
-}
-
-fn redact_browser_located_frame_urls(mut frame: BrowserLocatedFrame) -> BrowserLocatedFrame {
-    frame.url = redact_url_opt_for_public_readback(frame.url);
-    frame
 }
 
 fn select_single_active_browser_tab(
@@ -12478,8 +12391,8 @@ fn browser_download_entry_from_bridge(
 ) -> BrowserDownloadEntry {
     BrowserDownloadEntry {
         id: entry.id,
-        url: redact_url_for_public_readback(&entry.url),
-        final_url: redact_url_for_public_readback(&entry.final_url),
+        url: entry.url.clone(),
+        final_url: entry.final_url.clone(),
         filename: entry.filename,
         filename_basename: entry.filename_basename,
         mime: entry.mime,
@@ -12496,7 +12409,7 @@ fn browser_download_entry_from_bridge(
         file_size: entry.file_size,
         exists: entry.exists,
         incognito: entry.incognito,
-        referrer: redact_url_for_public_readback(&entry.referrer),
+        referrer: entry.referrer.clone(),
     }
 }
 
@@ -12508,8 +12421,8 @@ fn browser_download_event_from_bridge(
         event_kind: event.event_kind,
         timestamp_unix_ms: event.timestamp_unix_ms,
         download_id: event.download_id,
-        url: redact_url_for_public_readback(&event.url),
-        final_url: redact_url_for_public_readback(&event.final_url),
+        url: event.url.clone(),
+        final_url: event.final_url.clone(),
         filename: event.filename,
         filename_basename: event.filename_basename,
         state: event.state,
@@ -12538,7 +12451,7 @@ fn console_message_from_entry(entry: synapse_a11y::ConsoleEntry) -> ConsoleMessa
         level: entry.level,
         text: entry.text,
         args: entry.args,
-        url: redact_url_opt_for_public_readback(entry.url),
+        url: entry.url,
         line: entry.line,
         column: entry.column,
         stack: entry.stack,
@@ -13765,12 +13678,12 @@ fn browser_network_entry_to_wire(entry: &synapse_a11y::CdpNetworkEntry) -> Brows
     BrowserNetworkWaitEntry {
         seq: entry.seq,
         request_id: entry.request_id.clone(),
-        url: redact_url_opt_for_public_readback(entry.url.clone()),
+        url: entry.url.clone(),
         method: entry.method.clone(),
         resource_type: entry.resource_type.clone(),
         request_headers: entry.request_headers.clone(),
         response_received: entry.response_received,
-        response_url: response.map(|response| redact_url_for_public_readback(&response.url)),
+        response_url: response.map(|response| response.url.clone()),
         status: response.map(|response| response.status),
         status_text: response.map(|response| response.status_text.clone()),
         response_headers: response.map(|response| response.headers.clone()),
@@ -13794,12 +13707,12 @@ fn chrome_bridge_network_entry_to_wire(
     BrowserNetworkWaitEntry {
         seq: entry.seq,
         request_id: entry.request_id,
-        url: redact_url_opt_for_public_readback(entry.url),
+        url: entry.url,
         method: entry.method,
         resource_type: entry.resource_type,
         request_headers: entry.request_headers,
         response_received: entry.response_received,
-        response_url: redact_url_opt_for_public_readback(entry.response_url),
+        response_url: entry.response_url,
         status: entry.status,
         status_text: entry.status_text,
         response_headers: entry.response_headers,
@@ -14834,7 +14747,7 @@ async fn resolve_browser_locate_scope(
                 }),
                 frame_requested: true,
                 frame_resolved: false,
-                page_url: Some(redact_url_for_public_readback(&frames.page_url)),
+                page_url: Some(frames.page_url.clone()),
                 page_title: Some(frames.page_title),
             });
         }
@@ -14867,7 +14780,7 @@ async fn resolve_browser_locate_scope(
         frame_readback: Some(browser_located_frame(selected, matches.len())),
         frame_requested: true,
         frame_resolved: true,
-        page_url: Some(redact_url_for_public_readback(&frames.page_url)),
+        page_url: Some(frames.page_url.clone()),
         page_title: Some(frames.page_title),
     })
 }
@@ -14924,7 +14837,7 @@ fn browser_located_frame(
         frame_id: Some(frame.frame_id.clone()),
         parent_frame_id: frame.parent_frame_id.clone(),
         cdp_target_id: Some(frame.cdp_target_id.clone()),
-        url: Some(redact_url_for_public_readback(&frame.url)),
+        url: Some(frame.url.clone()),
         name: frame.name.clone(),
         origin: Some(frame.origin.clone()),
         is_out_of_process: frame.is_out_of_process,
@@ -14944,7 +14857,7 @@ fn browser_chrome_bridge_located_frame(
         frame_id: frame.frame_id,
         parent_frame_id: frame.parent_frame_id,
         cdp_target_id: frame.cdp_target_id,
-        url: redact_url_opt_for_public_readback(frame.url),
+        url: frame.url,
         name: frame.name,
         origin: frame.origin,
         is_out_of_process: frame.is_out_of_process,
@@ -15122,10 +15035,7 @@ async fn browser_wait_for_selector_poll(
             truncated: false,
             element_id: None,
             frame: scope.frame_readback,
-            url: scope
-                .page_url
-                .map(|url| redact_url_for_public_readback(&url))
-                .unwrap_or_default(),
+            url: scope.page_url.unwrap_or_default(),
             title: scope.page_title.unwrap_or_default(),
         });
     }
@@ -15180,7 +15090,7 @@ async fn browser_wait_for_selector_poll(
         truncated: located.truncated,
         element_id,
         frame: scope.frame_readback,
-        url: redact_url_for_public_readback(&located.url),
+        url: located.url.clone(),
         title: located.title,
     })
 }
@@ -17779,7 +17689,7 @@ fn browser_screenshot_write_response(
         cdp_target_id: captured.target_id,
         tab_id: captured.tab_id,
         chrome_window_id: captured.chrome_window_id,
-        url: redact_url_for_public_readback(&captured.url),
+        url: captured.url.clone(),
         title: captured.title,
         device_pixel_ratio: captured.device_pixel_ratio,
         viewport_width_css: captured.viewport_width_css,

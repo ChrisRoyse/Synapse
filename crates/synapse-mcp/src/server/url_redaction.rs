@@ -31,12 +31,6 @@ pub(crate) fn redact_url_for_public_readback(url: &str) -> String {
     }
 }
 
-// Keep optional URL fields on the same public-readback policy as required fields.
-#[allow(clippy::single_option_map)]
-pub(crate) fn redact_url_opt_for_public_readback(url: Option<String>) -> Option<String> {
-    url.map(|url| redact_url_for_public_readback(&url))
-}
-
 pub(crate) fn redact_url_fields_for_public_readback(value: &mut Value) -> usize {
     match value {
         Value::Array(items) => items
@@ -98,13 +92,6 @@ fn value_has_content_bearing_url(value: &Value) -> bool {
         Value::Array(items) => items.iter().any(value_has_content_bearing_url),
         _ => false,
     }
-}
-
-pub(crate) fn redact_title_for_public_url_readback(url: &str, title: String) -> String {
-    if url_has_content_bearing_scheme(url) {
-        return URL_REDACTION_MARKER.to_owned();
-    }
-    redact_url_like_title_for_public_readback(&title).unwrap_or(title)
 }
 
 pub(crate) fn url_has_content_bearing_scheme(url: &str) -> bool {
