@@ -140,6 +140,10 @@ $SynapseChromeBridgeMaxPostStartWaitMs = $SynapseChromeBridgeMaintenancePauseMs 
 $SynapseBindFinalDeadOwnerSettleSeconds = 15
 $script:SynapseChromeBridgeMaintenancePauseUntilUnixMs = $null
 $script:SynapseBindPostExitContinuationRequired = $false
+# Set while a replacement daemon is being prepared next to the running one, and
+# cleared when the running one is asked to stop. Any failure in between undoes
+# the preparation and leaves the running daemon serving.
+$script:SynapseHandoffUndo = $null
 $script:SynapseBindPostExitContinuationDetail = $null
 $script:SynapsePostExitStartOnly = ($PostExitParentPid -gt 0 -and $PostExitContinuationReason -eq 'dead_owner_bind_after_install')
 $script:SynapseSetupRepairManifestPath = $env:SYNAPSE_SETUP_REPAIR_MANIFEST
@@ -623,6 +627,7 @@ function Wait-SynapsePostExitParent {
 
 trap {
     $errorText = $_ | Out-String
+    if ($script:SynapseHandoffUndo) { Undo-SynapseDaemonHandoff -Cause "$($_.Exception.Message)" }
     try {
         $preserveHandoff = $false
         if (-not [string]::IsNullOrWhiteSpace($script:SynapseSetupRepairManifestPath) -and (Test-Path -LiteralPath $script:SynapseSetupRepairManifestPath -PathType Leaf)) {
@@ -1927,6 +1932,110 @@ function Install-SynapseConnectBridgeCopy {
     return $bridgePath
 }
 
+function Get-SynapseHandoffPredecessor {
+    # The running daemon can hand its port to the replacement when it is the one
+    # HTTP daemon for this bind, answers health, and owns the listener itself.
+    param(
+        [Parameter(Mandatory=$true)][string]$Bind,
+        [Parameter(Mandatory=$true)][string]$DbPath,
+        [Parameter(Mandatory=$true)][string]$Token
+    )
+
+    if ($script:SynapsePostExitStartOnly) { return $null }
+    $daemons = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath |
+        Where-Object { $_.CommandLine -match '(?i)--mode\s+http' })
+    $refusal = $null
+    if ($daemons.Count -ne 1) {
+        $refusal = "http_daemon_count=$($daemons.Count)"
+    } else {
+        $daemonPid = [int]$daemons[0].ProcessId
+        $health = Read-SynapseHealthForRestartGuard -Bind $Bind -Token $Token
+        $owners = @(Get-SynapseTcpBindListenerSnapshot -Bind $Bind | ForEach-Object { [int]$_.OwningProcess } | Sort-Object -Unique)
+        if (-not $health.Ok) {
+            $refusal = "health_error=$($health.Error)"
+        } elseif ([int]$health.Health.pid -ne $daemonPid) {
+            $refusal = "health_pid=$($health.Health.pid) process_pid=$daemonPid"
+        } elseif ($owners.Count -ne 1 -or $owners[0] -ne $daemonPid) {
+            $refusal = "listener_owner_pids=$($owners -join ',') process_pid=$daemonPid"
+        }
+    }
+    if ($refusal) {
+        Info "SYNAPSE_HANDOFF_NOT_POSSIBLE $refusal effect=the daemon is stopped before the replacement starts, so HTTP clients see connection refused until it is up"
+        return $null
+    }
+    Info "Synapse handoff predecessor verified pid=$daemonPid bind=$Bind"
+    return $daemonPid
+}
+
+function Wait-SynapseHandoffStandby {
+    # Returns the PID of the replacement once it stands by for the port.
+    param(
+        [Parameter(Mandatory=$true)][int]$PredecessorPid,
+        [Parameter(Mandatory=$true)][string]$StandbyPath,
+        [Parameter(Mandatory=$true)][string]$ExePath,
+        [Parameter(Mandatory=$true)][string]$Bind,
+        [Parameter(Mandatory=$true)][string]$DbPath,
+        [int]$TimeoutSeconds = 30
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $last = 'standby readback absent'
+    do {
+        if (Test-Path -LiteralPath $StandbyPath) {
+            try {
+                $standby = Get-Content -Raw -LiteralPath $StandbyPath | ConvertFrom-Json
+                $standbyPid = [int]$standby.pid
+                $process = Get-CimInstance Win32_Process -Filter "ProcessId=$standbyPid" -ErrorAction SilentlyContinue
+                $match = if ($process) { Get-SynapseMcpDeployTargetMatch -Process $process -Bind $Bind -DbPath $DbPath } else { $null }
+                if (-not $process) {
+                    $last = "standby pid=$standbyPid is not running"
+                } elseif ([int]$standby.from_pid -ne $PredecessorPid -or $standbyPid -eq $PredecessorPid) {
+                    $last = "standby from_pid=$($standby.from_pid) expected=$PredecessorPid"
+                } elseif ((Normalize-SynapseSetupPathForCompare -Path $process.ExecutablePath) -ine (Normalize-SynapseSetupPathForCompare -Path $ExePath) -or $match.Rules.Count -ne 2) {
+                    $last = "standby pid=$standbyPid is not the installed daemon path=$($process.ExecutablePath) match=$($match.Rules -join ',')"
+                } else {
+                    Info "Synapse handoff standby verified pid=$standbyPid from_pid=$PredecessorPid path=$($process.ExecutablePath)"
+                    return $standbyPid
+                }
+            } catch {
+                $last = "standby readback unreadable: $($_.Exception.Message)"
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ((Get-Date) -lt $deadline)
+    Die "SYNAPSE_HANDOFF_STANDBY_FAILED predecessor_pid=$PredecessorPid timeout_s=$TimeoutSeconds detail=$last remediation=the replacement did not reach standby; the running daemon was not asked to stop. Inspect synapse.log.* and daemon-launcher.log"
+}
+
+function Undo-SynapseDaemonHandoff {
+    param([Parameter(Mandatory=$true)][string]$Cause)
+
+    $undo = $script:SynapseHandoffUndo
+    $script:SynapseHandoffUndo = $null
+    Info "WARN: SYNAPSE_HANDOFF_UNDO predecessor_pid=$($undo.PredecessorPid) cause=$Cause"
+    try {
+        Remove-Item -LiteralPath $undo.RequestPath -Force -ErrorAction SilentlyContinue
+        $replacements = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $undo.Bind -DbPath $undo.DbPath |
+            Where-Object { [int]$_.ProcessId -ne $undo.PredecessorPid -and $_.CommandLine -match '(?i)--mode\s+http' })
+        foreach ($process in $replacements) {
+            $verified = Assert-SynapseProcessStopTarget -SnapshotProcess $process -Bind $undo.Bind -DbPath $undo.DbPath
+            if (-not $verified) { continue }
+            Stop-Process -Id ([int]$verified.ProcessId) -Force -ErrorAction Stop
+            Wait-Process -Id ([int]$verified.ProcessId) -Timeout 10 -ErrorAction SilentlyContinue
+            Info "Stopped standing-by replacement pid=$($verified.ProcessId)"
+        }
+        if ($undo.RetiredPath) {
+            Remove-Item -LiteralPath $undo.ExePath -Force -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $undo.RetiredPath -Destination $undo.ExePath -ErrorAction Stop
+            $restoredHash = Get-SynapseFileSha256 -Path $undo.ExePath
+            if ($restoredHash -ne $undo.OldHash) { throw "restored_sha256=$restoredHash expected_sha256=$($undo.OldHash)" }
+        }
+        $alive = $null -ne (Get-CimInstance Win32_Process -Filter "ProcessId=$($undo.PredecessorPid)" -ErrorAction SilentlyContinue)
+        Info "Synapse handoff undone; previous binary is installed and predecessor_running=$alive pid=$($undo.PredecessorPid)"
+    } catch {
+        Info "ERROR: SYNAPSE_HANDOFF_UNDO_FAILED retired=$($undo.RetiredPath) install=$($undo.ExePath) error=$($_.Exception.Message) remediation=restore the previous binary from $($undo.ExePath).bak before the daemon is next started"
+    }
+}
+
 function Get-SynapseMcpProcessSnapshot {
     @(Get-CimInstance Win32_Process -Filter "Name='synapse-mcp.exe'" -ErrorAction SilentlyContinue |
         Sort-Object ProcessId |
@@ -2086,18 +2195,29 @@ function Get-SynapseTcpClientSnapshot {
         } |
         Sort-Object LocalPort, RemotePort, OwningProcess)
 
+    # Busy clients leave thousands of TIME_WAIT rows. Index the peers and read
+    # the process table once; a query per row took setup over 9 minutes.
+    $peerOwnerPids = @{}
+    foreach ($row in $allTcp) {
+        if ($row.RemotePort -ne $endpoint.Port) { continue }
+        $key = "$($row.LocalAddress):$($row.LocalPort)>$($row.RemoteAddress):$($row.RemotePort)"
+        if (-not $peerOwnerPids.ContainsKey($key)) { $peerOwnerPids[$key] = [int]$row.OwningProcess }
+    }
+    $processes = @{}
+    if ($serverConnections.Count -gt 0) {
+        foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+            $processes[[int]$process.ProcessId] = $process
+        }
+    }
+    $ownerNames = @{}
+
     foreach ($connection in $serverConnections) {
-        $peer = @($allTcp | Where-Object {
-            $_.LocalAddress -eq $connection.RemoteAddress -and
-            $_.LocalPort -eq $connection.RemotePort -and
-            $_.RemoteAddress -eq $connection.LocalAddress -and
-            $_.RemotePort -eq $connection.LocalPort
-        } | Select-Object -First 1)
-        $peerOwnerPid = if ($peer.Count -gt 0) { [int]$peer[0].OwningProcess } else { 0 }
-        $peerOwner = if ($peerOwnerPid -gt 0) {
-            Get-CimInstance Win32_Process -Filter "ProcessId=$peerOwnerPid" -ErrorAction SilentlyContinue
-        } else {
-            $null
+        $peerKey = "$($connection.RemoteAddress):$($connection.RemotePort)>$($connection.LocalAddress):$($connection.LocalPort)"
+        $peerOwnerPid = if ($peerOwnerPids.ContainsKey($peerKey)) { $peerOwnerPids[$peerKey] } else { 0 }
+        $peerOwner = if ($peerOwnerPid -gt 0) { $processes[$peerOwnerPid] } else { $null }
+        $ownerPid = [int]$connection.OwningProcess
+        if (-not $ownerNames.ContainsKey($ownerPid)) {
+            $ownerNames[$ownerPid] = (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue).ProcessName
         }
         $peerOwnerExists = ($null -ne $peerOwner)
         [pscustomobject]@{
@@ -2107,8 +2227,8 @@ function Get-SynapseTcpClientSnapshot {
             RemoteAddress = $connection.RemoteAddress
             RemotePort = $connection.RemotePort
             OwningProcess = $connection.OwningProcess
-            OwnerName = (Get-Process -Id $connection.OwningProcess -ErrorAction SilentlyContinue).ProcessName
-            OwnerCommandLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($connection.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine
+            OwnerName = $ownerNames[$ownerPid]
+            OwnerCommandLine = $processes[$ownerPid].CommandLine
             PeerOwningProcess = $peerOwnerPid
             PeerOwnerExists = $peerOwnerExists
             PeerOwnerName = $peerOwner.Name
@@ -2351,8 +2471,26 @@ function Wait-SynapseBindReleased {
         [Parameter(Mandatory=$true)][string]$Reason,
         [Parameter(Mandatory=$true)][string]$Bind,
         [int]$TimeoutSeconds = 15,
-        [switch]$ForceRestart
+        [switch]$ForceRestart,
+        [int]$SuccessorPid = 0
     )
+
+    if ($SuccessorPid -gt 0) {
+        # The port must have moved to exactly the verified replacement. If it did
+        # not, the health step below fails and rolls back to the old binary.
+        $handoffDeadline = (Get-Date).AddSeconds(15)
+        do {
+            $listeners = @(Get-SynapseTcpBindListenerSnapshot -Bind $Bind)
+            if ($listeners.Count -eq 1 -and [int]$listeners[0].OwningProcess -eq $SuccessorPid) {
+                Info "Synapse bind handoff verified reason=$Reason bind=$Bind listener_count=1 owner_pid=$SuccessorPid"
+                return
+            }
+            Start-Sleep -Milliseconds 250
+        } while ((Get-Date) -lt $handoffDeadline)
+        Info ("WARN: SYNAPSE_HANDOFF_BIND_NOT_TAKEN reason={0} bind={1} successor_pid={2}`nlisteners:`n{3}" -f `
+            $Reason, $Bind, $SuccessorPid, (Format-SynapseTcpBindListenerSnapshot -Snapshot $listeners))
+        return
+    }
 
     if ($script:SynapseBindPostExitContinuationRequired) {
         $detail = $script:SynapseBindPostExitContinuationDetail
@@ -5395,13 +5533,18 @@ function Request-SynapseGracefulShutdown {
         [Parameter(Mandatory=$true)][string]$Bind,
         [Parameter(Mandatory=$true)][string]$Token,
         [Parameter(Mandatory=$true)][int[]]$ExpectedPids,
-        [Parameter(Mandatory=$true)][string]$Reason
+        [Parameter(Mandatory=$true)][string]$Reason,
+        [int]$SuccessorPid = 0
     )
+
+    # A standing-by replacement makes the daemon release the port first and
+    # finish the calls it already accepted.
+    $query = if ($SuccessorPid -gt 0) { "?successor_pid=$SuccessorPid" } else { '' }
 
     try {
         $response = Invoke-RestMethod `
             -Method Post `
-            -Uri "http://$Bind/shutdown" `
+            -Uri "http://$Bind/shutdown$query" `
             -Headers @{ Authorization = "Bearer $Token" } `
             -UserAgent "synapse-setup/$Reason" `
             -TimeoutSec 4
@@ -5857,10 +6000,12 @@ function Stop-SynapseMcpProcesses {
         [Parameter(Mandatory=$true)][string]$DbPath,
         [Parameter(Mandatory=$true)][string]$TokenPath,
         [switch]$ForceRestart,
-        [int]$TimeoutSeconds = 15
+        [int]$TimeoutSeconds = 15,
+        # Verified replacement standing by for the port; never a stop target.
+        [int]$SuccessorPid = 0
     )
 
-    $allBefore = @(Get-SynapseMcpProcessSnapshot)
+    $allBefore = @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid })
     $before = @(Select-SynapseMcpDeployTargetProcesses -Snapshot $allBefore -Bind $Bind -DbPath $DbPath)
     $ignoredBefore = @(Select-SynapseMcpDeployTargetProcesses -Snapshot $allBefore -Bind $Bind -DbPath $DbPath -Invert)
     Info "Synapse process stop requested reason=$Reason before_all_count=$($allBefore.Count) target_count=$($before.Count) ignored_non_target_count=$($ignoredBefore.Count) bind=$Bind db=$DbPath"
@@ -5869,7 +6014,7 @@ function Stop-SynapseMcpProcesses {
         Info ("Synapse process stop ignored non-target processes:`n{0}" -f (Format-SynapseMcpProcessSnapshot -Snapshot $ignoredBefore))
     }
     if ($before.Count -eq 0) {
-        Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart
+        Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart -SuccessorPid $SuccessorPid
         return
     }
 
@@ -5958,7 +6103,9 @@ function Stop-SynapseMcpProcesses {
                     }
                 }
             }
-            $shutdown = Request-SynapseGracefulShutdown -Bind $Bind -Token $tokenRead.Token -ExpectedPids $expectedPids -Reason $Reason
+            # Past this point the old daemon is going away; failures roll back below.
+            $script:SynapseHandoffUndo = $null
+            $shutdown = Request-SynapseGracefulShutdown -Bind $Bind -Token $tokenRead.Token -ExpectedPids $expectedPids -Reason $Reason -SuccessorPid $SuccessorPid
             if (-not $shutdown.Ok) {
                 $message = ("{0} reason={1} bind={2} error={3} response={4} remediation=the running daemon did not accept authenticated graceful shutdown; inspect daemon logs and token/bind state. Use -ForceRestart only for a coordinated legacy-runtime transition after manual input-state readback." -f `
                     $shutdown.Code,
@@ -5990,7 +6137,7 @@ function Stop-SynapseMcpProcesses {
             })
             if ($remainingHttpPids.Count -eq 0) {
                 Info "Synapse graceful shutdown verified reason=$Reason http_process_count=0"
-                Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart
+                Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart -SuccessorPid $SuccessorPid
                 break
             }
         } while ((Get-Date) -lt $deadline)
@@ -6015,10 +6162,10 @@ function Stop-SynapseMcpProcesses {
         }
     }
 
-    $remaining = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath)
+    $remaining = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid }) -Bind $Bind -DbPath $DbPath)
     if ($remaining.Count -eq 0) {
-        Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart
-        $ignoredAfter = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath -Invert)
+        Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart -SuccessorPid $SuccessorPid
+        $ignoredAfter = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid }) -Bind $Bind -DbPath $DbPath -Invert)
         Info "Synapse process stop verified reason=$Reason target_after_count=0 ignored_non_target_after_count=$($ignoredAfter.Count)"
         return
     }
@@ -6052,16 +6199,16 @@ function Stop-SynapseMcpProcesses {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do {
         Start-Sleep -Milliseconds 250
-        $after = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath)
+        $after = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid }) -Bind $Bind -DbPath $DbPath)
         if ($after.Count -eq 0) {
-            Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart
-            $ignoredAfter = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath -Invert)
+            Wait-SynapseBindReleased -Reason $Reason -Bind $Bind -TimeoutSeconds $TimeoutSeconds -ForceRestart:$ForceRestart -SuccessorPid $SuccessorPid
+            $ignoredAfter = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid }) -Bind $Bind -DbPath $DbPath -Invert)
             Info "Synapse process stop verified reason=$Reason target_after_count=0 ignored_non_target_after_count=$($ignoredAfter.Count)"
             return
         }
     } while ((Get-Date) -lt $deadline)
 
-    $remaining = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot) -Bind $Bind -DbPath $DbPath)
+    $remaining = @(Select-SynapseMcpDeployTargetProcesses -Snapshot @(Get-SynapseMcpProcessSnapshot | Where-Object { [int]$_.ProcessId -ne $SuccessorPid }) -Bind $Bind -DbPath $DbPath)
     Die ("SYNAPSE_PROCESS_STOP_FAILED reason={0} timeout_s={1} remaining_count={2} remaining=`n{3}" -f `
         $Reason, $TimeoutSeconds, $remaining.Count, (Format-SynapseMcpProcessSnapshot -Snapshot $remaining))
 }
@@ -6490,9 +6637,9 @@ if ($script:SynapsePostExitStartOnly) {
 # 5. Drain the running daemon, then install the proven binary
 # ---------------------------------------------------------------------------
 Step "Draining live daemon and installing verified binary -> $ExePath"
-# Everything that does not need the daemon stopped runs before the stop: every
-# second between stop and start is a window in which MCP clients see connection
-# refused, and Claude Code gives up on a server that stays down too long.
+# Everything that does not need the daemon stopped runs before the stop. When no
+# handoff is possible, every second between stop and start is a window in which
+# MCP clients see connection refused.
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $ExePath) | Out-Null
 $backupPath = $null
 $oldInstalledHash = $null
@@ -6507,12 +6654,38 @@ if (Test-Path -LiteralPath $ExePath) {
     Info "Backed up old binary -> $backupPath sha256=$backupHash"
 }
 Assert-SynapseRestartAllowed -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -AllowActiveClientDrain
-if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+# With a healthy daemon running, prepare everything beside it, start the
+# replacement in standby, and only then ask the old daemon to stop. It hands the
+# port over, so HTTP clients queue for a moment instead of being refused.
+# Windows locks a running image against overwrite but allows renaming it.
+$handoffRequestPath = Join-Path $DbPath 'daemon.handoff.json'
+$handoffStandbyPath = Join-Path $DbPath 'daemon.standby.json'
+$handoffSuccessorPid = 0
+$handoffPredecessorPid = Get-SynapseHandoffPredecessor -Bind $Bind -DbPath $DbPath -Token $token
+if ($handoffPredecessorPid) {
+    $script:SynapseHandoffUndo = [pscustomobject]@{
+        PredecessorPid = $handoffPredecessorPid
+        Bind = $Bind
+        DbPath = $DbPath
+        ExePath = $ExePath
+        RetiredPath = $null
+        OldHash = $oldInstalledHash
+        RequestPath = $handoffRequestPath
+    }
+    if (-not $SkipBuild -and (Test-Path -LiteralPath $ExePath)) {
+        $retiredExePath = "{0}.retired-{1}-{2}" -f $ExePath, (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'), $PID
+        Move-Item -LiteralPath $ExePath -Destination $retiredExePath -ErrorAction Stop
+        $script:SynapseHandoffUndo.RetiredPath = $retiredExePath
+        Info "Renamed running daemon image -> $retiredExePath"
+    }
+} else {
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    }
+    Stop-SynapseMcpProcesses -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -TimeoutSeconds 300
 }
-Stop-SynapseMcpProcesses -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -TimeoutSeconds 300
 if (-not $SkipBuild) {
-    # A scanner can briefly hold the just-stopped binary open. The daemon is down here, so
+    # A scanner can briefly hold the binary open. Without a handoff the daemon is down here, so
     # wait out a short lock instead of dying on the first try; a lasting lock still fails.
     $installDeadline = (Get-Date).AddSeconds(30)
     while ($true) {
@@ -6523,7 +6696,7 @@ if (-not $SkipBuild) {
             $sharingViolation = ($_.Exception.HResult -band 0xFFFF) -in 32, 33
             if (-not $sharingViolation) { throw }
             if ((Get-Date) -ge $installDeadline) {
-                Die "SYNAPSE_INSTALL_BINARY_LOCKED path=$ExePath waited_seconds=30 error=$($_.Exception.Message) remediation=close the program holding this file open, then rerun setup; the daemon is stopped until then"
+                Die "SYNAPSE_INSTALL_BINARY_LOCKED path=$ExePath waited_seconds=30 error=$($_.Exception.Message) remediation=close the program holding this file open, then rerun setup; unless setup reports an undone handoff, the daemon is stopped until then"
             }
             Info "Installed binary is briefly locked by another process; retrying path=$ExePath"
             Start-Sleep -Milliseconds 500
@@ -6633,7 +6806,9 @@ if ($script:SynapseBindPostExitContinuationRequired) {
 # 7. Register + start the auto-start HTTP daemon (interactive desktop session)
 # ---------------------------------------------------------------------------
 Step "Registering auto-start daemon task '$TaskName'"
-Wait-SynapseBindReleased -Reason 'pre_start' -Bind $Bind -TimeoutSeconds 300
+if (-not $handoffPredecessorPid) {
+    Wait-SynapseBindReleased -Reason 'pre_start' -Bind $Bind -TimeoutSeconds 300
+}
 $legacyLauncher = Join-Path $LogDir 'synapse-daemon-launch.cmd'
 $hiddenLauncher = Join-Path $LogDir 'synapse-daemon-launch-hidden.vbs'
 $launcherLog = Join-Path $LogDir 'daemon-launcher.log'
@@ -6657,12 +6832,26 @@ $set     = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoin
             -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
 $set.Hidden = $true
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+    # Ends the hidden launcher only; the daemon it started keeps running.
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
 }
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $princ `
     -Settings $set -Description "Synapse MCP HTTP daemon (loopback) - the single body controlling Windows + WSL programs." | Out-Null
+if ($handoffPredecessorPid) {
+    Remove-Item -LiteralPath $handoffStandbyPath -Force -ErrorAction SilentlyContinue
+    [ordered]@{
+        from_pid = $handoffPredecessorPid
+        expires_at_unix_ms = (Get-SynapseUnixTimeMilliseconds) + 180000
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $handoffRequestPath -NoNewline -Encoding ascii
+}
 Start-ScheduledTask -TaskName $TaskName
 Info "Task registered and started."
+if ($handoffPredecessorPid) {
+    Step "Handing port over from pid $handoffPredecessorPid"
+    $handoffSuccessorPid = Wait-SynapseHandoffStandby -PredecessorPid $handoffPredecessorPid -StandbyPath $handoffStandbyPath -ExePath $ExePath -Bind $Bind -DbPath $DbPath
+    Stop-SynapseMcpProcesses -Reason 'install_binary' -Bind $Bind -DbPath $DbPath -TokenPath $TokenPath -ForceRestart:$ForceRestart -TimeoutSeconds 300 -SuccessorPid $handoffSuccessorPid
+}
 
 # ---------------------------------------------------------------------------
 # 8. Health verify (source of truth: the live daemon)
@@ -6756,6 +6945,14 @@ if (-not $ok) {
 
     Die $failureDetail
 }
+if ($handoffSuccessorPid -gt 0 -and $healthPid -ne $handoffSuccessorPid) {
+    Info "WARN: SYNAPSE_HANDOFF_SUCCESSOR_REPLACED standby_pid=$handoffSuccessorPid health_pid=$healthPid remediation=the standing-by daemon exited and the scheduled task started another one; inspect synapse.log.* for why"
+}
+# Drop retired images that no process runs anymore; a locked one stays.
+Get-ChildItem -LiteralPath (Split-Path -Parent $ExePath) -Filter "$(Split-Path -Leaf $ExePath).retired-*" -ErrorAction SilentlyContinue |
+    ForEach-Object {
+        try { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop; Info "Removed retired daemon image $($_.FullName)" } catch { }
+    }
 if ($script:SynapseDeferredChromeBridgeVerify) {
     Step "Verifying Chrome direct localhost bridge"
     $chromeBridgeReadback = Invoke-SynapseChromeBridgeVerifier `
@@ -6796,8 +6993,8 @@ if (-not $SkipClientWiring) {
 
     # Claude Code (Windows) goes through the stdio connect bridge, not straight to
     # HTTP. Claude Code marks an HTTP server failed for the rest of the session
-    # when it is unreachable for a few seconds, which every deploy causes; the
-    # bridge holds the client's connection and reconnects to the new daemon.
+    # when it is unreachable for a few seconds, as when a deploy cannot hand the
+    # port over; the bridge holds the client's connection and reconnects to the new daemon.
     $claude = Get-Command claude -ErrorAction SilentlyContinue
     if ($claude) {
         try {

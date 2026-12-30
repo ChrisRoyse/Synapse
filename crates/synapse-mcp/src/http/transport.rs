@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     net::SocketAddr,
     pin::Pin,
@@ -42,7 +42,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 #[cfg(windows)]
 use windows::Win32::Networking::WinSock::{
-    SD_BOTH, SOCKET, WSAGetLastError, shutdown as winsock_shutdown,
+    SD_BOTH, SO_PAUSE_ACCEPT, SOCKET, SOL_SOCKET, WSAGetLastError, setsockopt,
+    shutdown as winsock_shutdown,
 };
 
 #[cfg(windows)]
@@ -54,6 +55,7 @@ use crate::{
         wait_for_m2_emitter_done,
     },
     http::auth::{self, HttpAuth},
+    http::handoff,
     http::session,
     http::sse::{self, SseState},
     m2::M2ServiceConfig,
@@ -66,12 +68,21 @@ type McpHttpService = StreamableHttpService<SynapseService, LocalSessionManager>
 type HttpBackgroundTaskOwner = (&'static str, ShutdownTaskOwner<()>);
 const STALE_SESSION_INPUT_CLEANUP_INTERVAL: Duration = Duration::from_millis(250);
 const DRAIN_RESPONSE_GRACE_TIMEOUT: Duration = Duration::from_secs(2);
+/// During a handoff, connections accepted just before the listener closed get
+/// this long to deliver their request.
+const HANDOFF_SETTLE: Duration = Duration::from_millis(500);
+/// How long a handoff waits for requests already being served. New requests
+/// queue in the replacement meanwhile, so one long call must not hold them.
+const HANDOFF_QUIESCE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Lets the last response bytes leave before sockets are shut down.
+const HANDOFF_FLUSH: Duration = Duration::from_millis(250);
 const MCP_SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const DAEMON_SESSION_INPUT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_BACKGROUND_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_BACKGROUND_TASK_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_SERVER_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const HTTP_SERVER_TASK_ABORT_TIMEOUT: Duration = Duration::from_secs(2);
+static HTTP_MCP_CALLS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static HTTP_ACCEPTED_SOCKETS_TOTAL: AtomicU64 = AtomicU64::new(0);
 static HTTP_ACCEPTED_SOCKETS_CURRENT: AtomicU64 = AtomicU64::new(0);
 static HTTP_MCP_REQUEST_STARTED_TOTAL: AtomicU64 = AtomicU64::new(0);
@@ -1103,6 +1114,10 @@ struct ActiveHttpSockets {
     inner: Arc<Mutex<BTreeMap<usize, ActiveHttpSocketInfo>>>,
     #[cfg(windows)]
     shutdown_on_drop: Arc<AtomicBool>,
+    /// Cancelled to make the listener close while this daemon still serves the
+    /// connections it has accepted, so a replacement can take the port.
+    #[cfg(windows)]
+    listener_release: CancellationToken,
 }
 
 #[cfg(windows)]
@@ -1316,8 +1331,93 @@ impl ActiveHttpSockets {
 
 #[cfg(windows)]
 struct TrackedTcpListener {
-    inner: TcpListener,
+    /// `None` once released to a replacement daemon.
+    inner: Option<TcpListener>,
+    local_addr: SocketAddr,
+    /// Connections taken from the backlog while the listener was released.
+    released_backlog: VecDeque<(tokio::net::TcpStream, SocketAddr)>,
     sockets: ActiveHttpSockets,
+}
+
+#[cfg(windows)]
+impl TrackedTcpListener {
+    /// Close the listener without losing a connection. Closing resets whatever
+    /// is still in the backlog, so first make Windows refuse new connections
+    /// (clients retry the connect and reach the replacement), then take every
+    /// connection already in the backlog, then close.
+    fn release(&mut self) {
+        let Some(listener) = self.inner.take() else {
+            return;
+        };
+        let pause = 1_u32.to_ne_bytes();
+        // SAFETY: the socket is live and `pause` is a valid DWORD option value.
+        let paused = unsafe {
+            setsockopt(
+                SOCKET(listener.as_raw_socket() as usize),
+                SOL_SOCKET,
+                SO_PAUSE_ACCEPT.cast_signed(),
+                Some(&pause),
+            )
+        } == 0;
+        let pause_error = (!paused).then(io::Error::last_os_error);
+        let mut drain_error = None;
+        match listener.into_std() {
+            Ok(listener) => loop {
+                match listener.accept() {
+                    Ok((stream, addr)) => {
+                        let stream = stream
+                            .set_nonblocking(true)
+                            .and_then(|()| tokio::net::TcpStream::from_std(stream));
+                        match stream {
+                            Ok(stream) => self.released_backlog.push_back((stream, addr)),
+                            Err(error) => drain_error = Some(error),
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+                    Err(error) => {
+                        if error.kind() != io::ErrorKind::WouldBlock {
+                            drain_error = Some(error);
+                        }
+                        break;
+                    }
+                }
+            },
+            Err(error) => drain_error = Some(error),
+        }
+        let backlog = self.released_backlog.len();
+        if pause_error.is_some() || drain_error.is_some() {
+            tracing::error!(
+                code = "MCP_HTTP_LISTENER_RELEASE_INCOMPLETE",
+                backlog,
+                pause_error = ?pause_error,
+                drain_error = ?drain_error,
+                "HTTP listener closed for handoff but some waiting connections may have been reset"
+            );
+        } else {
+            tracing::info!(
+                code = "MCP_HTTP_LISTENER_RELEASED",
+                backlog,
+                "HTTP listener closed for handoff; its backlog was accepted and will be served"
+            );
+        }
+    }
+
+    async fn next_connection(&mut self) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+        loop {
+            if let Some(connection) = self.released_backlog.pop_front() {
+                return Ok(connection);
+            }
+            let Some(listener) = self.inner.as_ref() else {
+                return std::future::pending().await;
+            };
+            tokio::select! {
+                biased;
+                () = self.sockets.listener_release.cancelled() => {}
+                accepted = listener.accept() => return accepted,
+            }
+            self.release();
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1327,7 +1427,7 @@ impl Listener for TrackedTcpListener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            match self.inner.accept().await {
+            match self.next_connection().await {
                 Ok((stream, addr)) => {
                     if let Err(error) = stream.set_zero_linger() {
                         tracing::error!(
@@ -1354,7 +1454,7 @@ impl Listener for TrackedTcpListener {
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
-        self.inner.local_addr()
+        Ok(self.local_addr)
     }
 }
 
@@ -1438,6 +1538,9 @@ pub(super) async fn serve(
         .db_path
         .clone()
         .unwrap_or_else(crate::m3::default_db_path);
+    let handed_off_listener = handoff::take_over(&db_path, addr)
+        .await
+        .context("take over from the running daemon")?;
     let single_instance_guard = match crate::single_instance::SingleInstanceGuard::acquire(&db_path)
     {
         Ok(guard) => {
@@ -1605,7 +1708,10 @@ pub(super) async fn serve(
             "non-loopback HTTP bind allowed by explicit operator flag"
         );
     }
-    let listener = bind_http_listener(addr).await?;
+    let listener = match handed_off_listener {
+        Some(listener) => listener,
+        None => bind_http_listener(addr).await?,
+    };
     let local_addr = listener
         .local_addr()
         .context("read HTTP listener address")?;
@@ -3136,6 +3242,9 @@ async fn record_mcp_transport_diagnostics(
     let method = request.method().to_string();
     let request_id = record_http_mcp_request_started(&method, &path);
     let started = Instant::now();
+    // GET opens a long-lived event stream; everything else is a call that a
+    // handoff lets finish.
+    let in_flight = (method != "GET").then(McpCallInFlight::begin);
     let response = next.run(request).await;
     record_http_mcp_request_completed(
         request_id,
@@ -3144,7 +3253,52 @@ async fn record_mcp_transport_diagnostics(
         response.status(),
         started.elapsed(),
     );
-    response
+    match in_flight {
+        Some(in_flight) => response.map(|inner| Body::new(CallBody { inner, in_flight })),
+        None => response,
+    }
+}
+
+/// Counts an MCP call until its response body has been produced.
+struct McpCallInFlight;
+
+impl McpCallInFlight {
+    fn begin() -> Self {
+        HTTP_MCP_CALLS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for McpCallInFlight {
+    fn drop(&mut self) {
+        HTTP_MCP_CALLS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct CallBody {
+    inner: Body,
+    #[expect(dead_code, reason = "held for its Drop")]
+    in_flight: McpCallInFlight,
+}
+
+impl hyper::body::Body for CallBody {
+    type Data = <Body as hyper::body::Body>::Data;
+    type Error = <Body as hyper::body::Body>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 async fn health(State(state): State<HttpState>) -> Json<Health> {
@@ -3161,7 +3315,77 @@ async fn health(State(state): State<HttpState>) -> Json<Health> {
     )
 }
 
-async fn shutdown(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+#[derive(Debug, serde::Deserialize)]
+struct ShutdownQuery {
+    /// Set by setup when a replacement daemon is standing by for the port.
+    successor_pid: Option<u32>,
+}
+
+/// Hand the port to the standing-by replacement, finish the calls already
+/// accepted, then run the ordinary drain.
+#[cfg(windows)]
+async fn hand_off_then_shut_down(state: HttpState, successor_pid: u32) {
+    let started = Instant::now();
+    state.active_http_sockets.listener_release.cancel();
+    time::sleep(HANDOFF_SETTLE).await;
+    while HTTP_MCP_CALLS_IN_FLIGHT.load(Ordering::SeqCst) > 0
+        && started.elapsed() < HANDOFF_QUIESCE_TIMEOUT
+    {
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    let calls_cut_off = HTTP_MCP_CALLS_IN_FLIGHT.load(Ordering::SeqCst);
+    time::sleep(HANDOFF_FLUSH).await;
+    let drain = state.drain_state.mark_draining("http_handoff");
+    let shutdown_on_drop = state
+        .active_http_sockets
+        .begin_shutdown_on_drop("http_handoff");
+    tracing::warn!(
+        code = "MCP_HTTP_HANDOFF_QUIESCED",
+        pid = std::process::id(),
+        successor_pid,
+        calls_cut_off,
+        waited_ms = started.elapsed().as_millis(),
+        drain = ?drain,
+        shutdown_on_drop = ?shutdown_on_drop,
+        "accepted MCP calls finished or reached the handoff deadline; draining for the replacement daemon"
+    );
+    state.shutdown_cancel.cancel();
+}
+
+async fn shutdown(
+    State(state): State<HttpState>,
+    Query(query): Query<ShutdownQuery>,
+    headers: HeaderMap,
+) -> Response {
+    #[cfg(windows)]
+    if let Some(successor_pid) = query.successor_pid {
+        let active_sessions = state.session_manager.sessions.read().await.len();
+        tracing::warn!(
+            code = "MCP_HTTP_HANDOFF_REQUESTED",
+            pid = std::process::id(),
+            successor_pid,
+            active_sessions,
+            "authenticated shutdown with handoff to a standing-by daemon requested"
+        );
+        tokio::spawn(hand_off_then_shut_down(state, successor_pid));
+        return (
+            StatusCode::ACCEPTED,
+            [(header::CONNECTION, HeaderValue::from_static("close"))],
+            Json(serde_json::json!({
+                "ok": true,
+                "pid": std::process::id(),
+                "shutdown": "requested",
+                "handoff_successor_pid": successor_pid,
+                "active_sessions_before_shutdown": active_sessions,
+                "session_close": "scheduled_by_daemon_supervisor",
+            })),
+        )
+            .into_response();
+    }
+    #[cfg(not(windows))]
+    if query.successor_pid.is_some() {
+        return (StatusCode::NOT_IMPLEMENTED, "HANDOFF_WINDOWS_ONLY").into_response();
+    }
     let active_sessions = state.session_manager.sessions.read().await.len();
     emit_http_active_sessions(active_sessions);
     let user_agent = headers
@@ -3298,7 +3522,9 @@ fn spawn_server(
     tokio::spawn(async move {
         #[cfg(windows)]
         let listener = TrackedTcpListener {
-            inner: listener,
+            local_addr: listener.local_addr()?,
+            inner: Some(listener),
+            released_backlog: VecDeque::new(),
             sockets: active_http_sockets,
         };
         #[cfg(not(windows))]

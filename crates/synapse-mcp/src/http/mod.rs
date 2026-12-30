@@ -1,4 +1,5 @@
 mod auth;
+mod handoff;
 mod session;
 pub mod sse;
 mod transport;

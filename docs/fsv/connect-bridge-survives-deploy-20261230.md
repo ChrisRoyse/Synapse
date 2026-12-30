@@ -87,7 +87,7 @@ process.
 ## Limits
 
 - Only clients wired through the bridge are covered. HTTP clients such as
-  Codex still see the gap.
+  Codex still saw the gap; fixed in `http-clients-survive-deploy-20261230.md`.
 - A Claude Code session that was already running keeps its old wiring until it
   is restarted.
 - A call made during the restart waits for it, up to about 20 s here.
