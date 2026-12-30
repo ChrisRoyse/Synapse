@@ -12,6 +12,13 @@
 
 ## Unreleased
 
+- Agents read desktop windows in parallel (`observe`, `find`, settle, element
+  actions). They used to take turns: a slow window delayed everyone. Now each read
+  runs on its own thread, one at a time per window, and a frozen window only delays
+  the agent that asked for it (#2282).
+- An agent can close a tab left by an agent that has ended or been idle for 10
+  minutes, whatever kind of agent it was. Your own tabs and tabs of active agents
+  are still refused.
 - The daemon no longer freezes when the laptop runs on battery. Its scheduled task
   used Windows' default priority, which Windows starves on battery (no answer for
   10-30 s at a time); setup now registers it at normal priority.
@@ -23,8 +30,10 @@
 - Settle-waiting keeps a hidden tab running at normal speed while it watches.
   Chrome slows a hidden page's timers to one a second, so a page that was still
   updating could look finished.
-- Screenshots of hidden tabs are taken in place. The tab used to be moved into an
-  extra window beside yours for a moment, which failed when there was no room.
+- Screenshots of hidden tabs are taken in place and take about 0.2 s. The tab used to
+  be moved into an extra window for a moment. When other windows covered Chrome they
+  also took 1-4 s or timed out, because the old capture waited for a frame to reach
+  the screen.
 - A page action in a hidden tab keeps the page drawing from start to finish, so a
   button's own hover or press effect no longer blocks the next click.
 - The daemon opts out of Windows' battery slowdown for background programs.

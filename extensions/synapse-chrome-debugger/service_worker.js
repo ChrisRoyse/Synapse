@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-screenshot-v7";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-screenshot-v8";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -5739,12 +5739,12 @@ async function handlePageScreenshot(params) {
 }
 
 // Max CSS-pixel height of one background capture chunk. Keeps each
-// Page.captureScreenshot bitmap well under Chrome's texture limits on
+// bitmap well under Chrome's texture limits on
 // high-DPI displays.
 const PAGE_SCREENSHOT_BACKGROUND_CHUNK_CSS = 4096;
 
 // Background capture for when Chrome is not the OS foreground (for example a
-// fullscreen game). Page.captureScreenshot renders the tab itself, so the
+// fullscreen game). The page is made to draw while hidden, so the
 // window is never focused and the user's active tab never changes.
 async function handlePageScreenshotBackground(params) {
   const selected = await selectTabTarget(params, { requireTargetId: true });
@@ -5763,6 +5763,7 @@ async function handlePageScreenshotBackground(params) {
   let attachment = null;
   let stopRendering = null;
   let stopRepainting = null;
+  let stopTallPage = null;
   const visibilityBefore = await pageVisibilityState(selected.tabId);
   try {
     // Attach before measuring: the debugger infobar can shrink the viewport.
@@ -5777,23 +5778,23 @@ async function handlePageScreenshotBackground(params) {
       );
     }
     const clip = setup.clip_css;
-    const chunkCount = Math.max(1, Math.ceil(Number(clip.h) / PAGE_SCREENSHOT_BACKGROUND_CHUNK_CSS));
-    if (chunkCount > 400) {
-      throw bridgeError(
-        ERROR_CHROME_DOM_ACTION_UNSUPPORTED,
-        `pageScreenshot would require ${chunkCount} background chunks; limit is 400`
-      );
-    }
-    for (let index = 0; index < chunkCount; index += 1) {
-      const y = Number(clip.y) + index * PAGE_SCREENSHOT_BACKGROUND_CHUNK_CSS;
-      const h = Math.min(PAGE_SCREENSHOT_BACKGROUND_CHUNK_CSS, Number(clip.y) + Number(clip.h) - y);
+    stopTallPage = await showWholeClip(attachment.debuggee, selected.tabId, clip, setup.metrics);
+    let nextY = Number(clip.y);
+    const endY = Number(clip.y) + Number(clip.h);
+    for (let index = 0; nextY < endY - 0.5; index += 1) {
+      if (index >= 400) {
+        throw bridgeError(
+          ERROR_CHROME_DOM_ACTION_UNSUPPORTED,
+          "pageScreenshot would require more than 400 background captures"
+        );
+      }
       const startedAtMs = Date.now();
       const attempt = {
         attempt: index + 1,
         scroll_x_css: Number(clip.x),
-        scroll_y_css: y,
+        scroll_y_css: nextY,
         requested_scroll_x_css: Number(clip.x),
-        requested_scroll_y_css: y,
+        requested_scroll_y_css: nextY,
         ok: false,
         elapsed_ms: 0,
         timeout_ms: 0,
@@ -5801,50 +5802,53 @@ async function handlePageScreenshotBackground(params) {
         image_data_url_len: 0,
         error_detail: ""
       };
-      let captured;
+      let position;
+      let data;
       try {
-        const timeoutMs = remainingPageScreenshotBudgetMs(commandDeadlineMs, `background_chunk_${index + 1}`);
+        const timeoutMs = remainingPageScreenshotBudgetMs(commandDeadlineMs, `background_capture_${index + 1}`);
         attempt.timeout_ms = timeoutMs;
-        const captureParams = {
-          format: request.format,
-          clip: { x: Number(clip.x), y, width: Number(clip.w), height: h, scale: 1 },
-          captureBeyondViewport: true,
-          fromSurface: true
-        };
-        if (request.format === "jpeg") {
-          captureParams.quality = request.quality;
-        }
-        captured = await sendDebuggerCommand(attachment.debuggee, "Page.captureScreenshot", captureParams, timeoutMs);
+        const inView = index === 0 && clipIsInViewport(clip, setup.metrics);
+        position = await runPageScreenshotScroll(selected.tabId, inView
+          ? { x: setup.metrics.scroll_x, y: setup.metrics.scroll_y }
+          : { x: Number(clip.x), y: nextY });
+        attempt.scroll_x_css = position.scroll_x;
+        attempt.scroll_y_css = position.scroll_y;
+        await waitForPageFrames(selected.tabId, timeoutMs);
+        data = await captureDrawnFrame(attachment.debuggee, selected.tabId, request, timeoutMs);
       } catch (error) {
         attempt.error_detail = errorMessage(error);
         attempt.retryable = error?.code === ERROR_EXTENSION_TIMEOUT;
         throw bridgeError(
           error?.code === ERROR_EXTENSION_TIMEOUT ? ERROR_EXTENSION_TIMEOUT : ERROR_ATTACH_FAILED,
-          `pageScreenshot background chrome.debugger Page.captureScreenshot failed for tab ${selected.tabId}: ${errorMessage(error)}`
+          `pageScreenshot background capture failed for tab ${selected.tabId}: ${errorMessage(error)}`
         );
       } finally {
         attempt.elapsed_ms = Date.now() - startedAtMs;
         captureAttempts.push(attempt);
       }
-      if (typeof captured?.data !== "string" || captured.data.length === 0) {
-        throw bridgeError(
-          ERROR_AXTREE_FAILED,
-          `pageScreenshot background capture returned no image data for tab ${selected.tabId}`
-        );
-      }
-      const imageDataUrl = `data:image/${request.format};base64,${captured.data}`;
+      const imageDataUrl = `data:image/${request.format};base64,${data}`;
       attempt.ok = true;
       attempt.image_data_url_len = imageDataUrl.length;
       tiles.push({
-        scroll_x_css: Number(clip.x),
-        scroll_y_css: y,
-        viewport_width_css: Number(clip.w),
-        viewport_height_css: h,
+        scroll_x_css: position.scroll_x,
+        scroll_y_css: position.scroll_y,
+        viewport_width_css: position.viewport_width,
+        viewport_height_css: position.viewport_height,
         image_data_url: imageDataUrl,
         image_data_url_len: imageDataUrl.length
       });
+      const reachedY = position.scroll_y + position.viewport_height;
+      if (reachedY <= nextY) break;
+      nextY = reachedY;
     }
   } finally {
+    if (stopTallPage) {
+      try {
+        await stopTallPage();
+      } catch (error) {
+        console.warn(`Synapse screenshot size cleanup failed for tab ${selected.tabId}: ${errorMessage(error)}`);
+      }
+    }
     if (setup?.ok) {
       try {
         await runPageScreenshotCleanup(selected.tabId, {
@@ -5911,7 +5915,7 @@ async function handlePageScreenshotBackground(params) {
     mask_count: setup.mask_count,
     masks: setup.masks,
     visibility_before: visibilityBefore,
-    readback_backend: "chrome.scripting.executeScript(page metrics/masks) + chrome.debugger Page.captureScreenshot(captureBeyondViewport)",
+    readback_backend: "chrome.scripting.executeScript(page metrics/masks) + chrome.debugger Page.startScreencast",
     backend_tier_used: "chrome_debugger_background_capture",
     required_foreground: false,
     target_candidate_count: selected.targetCandidateCount,
@@ -5931,9 +5935,72 @@ async function pageVisibilityState(tabId) {
   }
 }
 
-// Chrome delivers a hidden tab's first screenshot only when the page repaints after
-// the request; a static page would wait until the timeout. An invisible one-pixel
-// element that changes every frame provides that. Returns the function that removes it.
+function clipIsInViewport(clip, metrics) {
+  return clip.x >= metrics.scroll_x && clip.y >= metrics.scroll_y &&
+    clip.x + clip.w <= metrics.scroll_x + metrics.viewport_width + 0.5 &&
+    clip.y + clip.h <= metrics.scroll_y + metrics.viewport_height + 0.5;
+}
+
+// Makes the hidden page as large as the requested area, up to a limit, so a full-page
+// picture is not cut into one piece per screen. A tab whose size an agent has set keeps
+// that size. Returns the function that puts the size back, or null.
+async function showWholeClip(debuggee, tabId, clip, metrics) {
+  if (clipIsInViewport(clip, metrics) || VIEWPORT_BASELINE_BY_TAB.has(tabId) || DEVICE_BASELINE_BY_TAB.has(tabId)) {
+    return null;
+  }
+  const zoom = await chrome.tabs.getZoom(tabId);
+  const size = (css, viewport) => Math.ceil(Math.max(viewport, Math.min(css, PAGE_SCREENSHOT_BACKGROUND_CHUNK_CSS)) * zoom);
+  await sendDebuggerCommand(debuggee, "Emulation.setDeviceMetricsOverride", {
+    width: size(clip.w, metrics.viewport_width),
+    height: size(clip.h, metrics.viewport_height),
+    deviceScaleFactor: 0,
+    mobile: false
+  });
+  return () => sendDebuggerCommand(debuggee, "Emulation.clearDeviceMetricsOverride", {});
+}
+
+// Resolves once the page has drawn everything changed so far.
+async function waitForPageFrames(tabId, timeoutMs) {
+  await promiseWithTimeout(
+    quarantineGuardedExecuteScript({
+      target: { tabId },
+      func: () => new Promise((resolve) => {
+        let left = 3;
+        const next = () => (left-- > 0 ? requestAnimationFrame(next) : resolve(true));
+        next();
+      })
+    }),
+    timeoutMs,
+    `the page drew no frame within ${timeoutMs}ms`
+  );
+}
+
+// Reads the page's own drawing through the screencast. Page.captureScreenshot instead
+// answers only after a frame has reached the screen, and Chrome stops drawing a window
+// that others cover: it then took 1 to 4 seconds or ran into its timeout.
+async function captureDrawnFrame(debuggee, tabId, request, timeoutMs) {
+  let onFrame = null;
+  const frame = new Promise((resolve) => {
+    onFrame = (source, method, params) => {
+      if (source.tabId === tabId && method === "Page.screencastFrame" && params?.data) resolve(params.data);
+    };
+    chrome.debugger.onEvent.addListener(onFrame);
+  });
+  try {
+    await sendDebuggerCommand(debuggee, "Page.enable", {}, timeoutMs);
+    await sendDebuggerCommand(debuggee, "Page.startScreencast", {
+      format: request.format,
+      ...(request.format === "jpeg" ? { quality: request.quality } : {})
+    }, timeoutMs);
+    return await promiseWithTimeout(frame, timeoutMs, `Chrome returned no page image within ${timeoutMs}ms`);
+  } finally {
+    chrome.debugger.onEvent.removeListener(onFrame);
+    await sendDebuggerCommand(debuggee, "Page.stopScreencast", {}, 2000);
+  }
+}
+
+// A static page sends nothing to capture until it draws again. An invisible one-pixel
+// dot keeps the page repainting while the picture is taken.
 async function keepPageRepainting(tabId) {
   const run = (func) => quarantineGuardedExecuteScript({ target: { tabId }, func });
   await run(() => {
@@ -6416,7 +6483,7 @@ function pageScreenshotSetupInPage(request) {
 
 function pageScreenshotScrollInPage(position) {
   try {
-    window.scrollTo(Number(position.x || 0), Number(position.y || 0));
+    window.scrollTo({ left: Number(position.x || 0), top: Number(position.y || 0), behavior: "instant" });
     return {
       ok: true,
       scroll_x: Number(window.scrollX || 0),

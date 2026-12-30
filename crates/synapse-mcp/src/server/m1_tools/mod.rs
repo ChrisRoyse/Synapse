@@ -17727,7 +17727,7 @@ fn browser_screenshot_write_response(
     let (capture_backend, source_of_truth) = if background {
         (
             "chrome_debugger_capture_screenshot_stitched_bgra",
-            "human OS foreground readback (no focus call) plus normal Chrome bridge chrome.scripting page metrics/masks and chrome.debugger Page.captureScreenshot chunks stitched by synapse-mcp",
+            "human OS foreground readback (no focus call) plus normal Chrome bridge chrome.scripting page metrics/masks and chrome.debugger Page.startScreencast frames stitched by synapse-mcp",
         )
     } else {
         (
