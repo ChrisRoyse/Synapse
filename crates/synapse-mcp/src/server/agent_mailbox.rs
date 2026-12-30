@@ -435,101 +435,6 @@ impl SynapseService {
 }
 
 impl SynapseService {
-    pub(crate) fn dashboard_agent_send(
-        &self,
-        to_session: String,
-        kind: String,
-        payload: Value,
-        request_receipt: bool,
-    ) -> Result<Value, ErrorData> {
-        let response = self.agent_send_impl(
-            AgentSendParams {
-                to_session,
-                kind,
-                payload,
-                artifact_handle: None,
-                ttl_ms: default_message_ttl_ms(),
-                request_receipt,
-            },
-            "dashboard-context",
-        )?;
-        self.mailbox_notify_handle().notify_waiters();
-        dashboard_json_readback(response)
-    }
-
-    pub(crate) fn dashboard_agent_broadcast(
-        &self,
-        selector: String,
-        agent_kinds: Vec<String>,
-        sessions: Vec<String>,
-        kind: String,
-        payload: Value,
-        ttl_ms: Option<u64>,
-        request_receipt: bool,
-    ) -> Result<Value, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_BROADCAST_REQUESTED",
-            kind = "agent_send_broadcast",
-            selector = %selector,
-            agent_kind_count = agent_kinds.len(),
-            session_count = sessions.len(),
-            "dashboard.invocation kind=agent_send_broadcast"
-        );
-        let selector = selector.trim().to_ascii_lowercase();
-        let target = match selector.as_str() {
-            "all" => BroadcastTarget {
-                all: true,
-                ..BroadcastTarget::default()
-            },
-            "agent_kinds" => BroadcastTarget {
-                agent_kinds,
-                ..BroadcastTarget::default()
-            },
-            "sessions" => BroadcastTarget {
-                sessions,
-                ..BroadcastTarget::default()
-            },
-            other => {
-                return Err(params_error(format!(
-                    "dashboard agent broadcast selector {other:?} is not one of all|agent_kinds|sessions"
-                )));
-            }
-        };
-        let now_unix_ms = unix_time_ms_now();
-        let live = self.live_spawned_agent_session_reads(now_unix_ms)?;
-        let response = self.agent_send_broadcast_impl_at_with_live(
-            AgentSendBroadcastParams {
-                to: target,
-                kind,
-                payload,
-                artifact_handle: None,
-                ttl_ms: ttl_ms.unwrap_or_else(default_message_ttl_ms),
-                request_receipt,
-            },
-            "dashboard-fleet",
-            now_unix_ms,
-            live,
-        )?;
-        self.mailbox_notify_handle().notify_waiters();
-        dashboard_json_readback(response)
-    }
-
-    pub(crate) fn dashboard_agent_inbox_snapshot(
-        &self,
-        session_id: &str,
-        max_messages: usize,
-        kinds: Vec<String>,
-    ) -> Result<Value, ErrorData> {
-        dashboard_json_readback(self.agent_inbox_impl(
-            AgentInboxParams {
-                drain: false,
-                max_messages,
-                kinds,
-            },
-            session_id,
-        )?)
-    }
-
     pub(super) fn agent_send_impl(
         &self,
         params: AgentSendParams,
@@ -965,30 +870,6 @@ impl SynapseService {
             .reads(now_unix_ms)
             .into_iter()
             .filter(|entry| entry.lifecycle == "live" && entry.session_id != exclude_session)
-            .map(|entry| (entry.session_id, entry.agent_kind))
-            .collect::<Vec<_>>();
-        drop(guard);
-        Ok(live)
-    }
-
-    /// Live spawned-agent MCP sessions, as `(session_id, agent_kind)` pairs,
-    /// read from the session registry. Dashboard fleet controls use this
-    /// narrower SoT so "all live agents" cannot fan out to the orchestrator
-    /// session or stale non-fleet MCP sessions.
-    fn live_spawned_agent_session_reads(
-        &self,
-        now_unix_ms: u64,
-    ) -> Result<Vec<(String, String)>, ErrorData> {
-        let guard = self.session_registry_ref().lock().map_err(|_error| {
-            mcp_error(
-                error_codes::TOOL_INTERNAL_ERROR,
-                "session registry lock poisoned while resolving dashboard fleet recipients",
-            )
-        })?;
-        let live = guard
-            .reads(now_unix_ms)
-            .into_iter()
-            .filter(|entry| entry.lifecycle == "live" && entry.spawned_agent.is_some())
             .map(|entry| (entry.session_id, entry.agent_kind))
             .collect::<Vec<_>>();
         drop(guard);
@@ -1564,15 +1445,6 @@ fn encode_mailbox_message(message: &AgentMailboxMessage) -> Result<Vec<u8>, Erro
         mcp_error(
             error_codes::STORAGE_WRITE_FAILED,
             format!("encode agent mailbox message: {error}"),
-        )
-    })
-}
-
-fn dashboard_json_readback(value: impl Serialize) -> Result<Value, ErrorData> {
-    serde_json::to_value(value).map_err(|error| {
-        mcp_error(
-            error_codes::TOOL_INTERNAL_ERROR,
-            format!("serialize dashboard mailbox readback: {error}"),
         )
     })
 }

@@ -177,7 +177,7 @@ impl ApprovalAllow {
     /// Default affordances for a freshly-requested item of the given kind when
     /// the requester does not specify them. Agent-facing items (tool-permission
     /// pauses, armed runs) allow editing the proposed args; questions allow a
-    /// textual response. The taxonomy stays in one place so the dashboard,
+    /// textual response. The taxonomy stays in one place so clients,
     /// harness, and Codex bridge agree.
     #[must_use]
     pub const fn for_kind(kind: ApprovalKind) -> Self {

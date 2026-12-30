@@ -13,11 +13,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rmcp::{RoleServer, model::ErrorCode, service::RequestContext};
-use serde::Serialize;
 use serde_json::{Value, json};
 use synapse_core::{
-    AccessibleNode, Action, AgentTranscriptRecord, ElementId, Event, EventSource, FocusedElement,
-    ForegroundContext, Profile, ProfileUseScope, ReflexId,
+    AccessibleNode, Action, ElementId, Event, EventSource, FocusedElement, ForegroundContext,
+    Profile, ProfileUseScope, ReflexId,
 };
 use synapse_profiles::ForegroundProfileTransition;
 use synapse_reflex::{
@@ -48,14 +47,6 @@ const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
 const AIM_TRACK_TARGET_SOURCE_DEPTH: u32 = 2;
 static NEXT_PROFILE_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_APPROVAL_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct AgentTranscriptSnapshotRow {
-    pub key_hex: String,
-    pub spawn_id: String,
-    pub line_no: u64,
-    pub record: AgentTranscriptRecord,
-}
 
 impl SynapseService {
     pub(super) fn m1_state(&self) -> Result<MutexGuard<'_, M1State>, ErrorData> {
@@ -571,54 +562,6 @@ impl SynapseService {
         crate::m3::local_models::local_model_snapshot(&db)
     }
 
-    pub(crate) fn agent_transcript_snapshot(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<AgentTranscriptSnapshotRow>, ErrorData> {
-        let db = self.m3_storage()?;
-        let rows = db
-            .scan_cf(synapse_storage::cf::CF_AGENT_TRANSCRIPTS)
-            .map_err(|error| mcp_error(error.code(), error.to_string()))?;
-        let mut decoded = Vec::new();
-        for (key, value) in rows {
-            let (spawn_id, line_no) =
-                synapse_storage::agent_transcripts::decode_agent_transcript_key(&key)
-                    .map_err(|error| mcp_error(error.code(), error.to_string()))?;
-            let record = synapse_storage::decode_json::<AgentTranscriptRecord>(&value)
-                .map_err(|error| mcp_error(error.code(), error.to_string()))?;
-            decoded.push(AgentTranscriptSnapshotRow {
-                key_hex: hex_encode(&key),
-                spawn_id,
-                line_no,
-                record,
-            });
-        }
-        decoded.sort_by(|left, right| {
-            right
-                .record
-                .ts_ns
-                .cmp(&left.record.ts_ns)
-                .then_with(|| right.spawn_id.cmp(&left.spawn_id))
-                .then_with(|| right.line_no.cmp(&left.line_no))
-        });
-        decoded.truncate(limit);
-        Ok(decoded)
-    }
-
-    pub(crate) fn hygiene_report_snapshot(
-        &self,
-        limit: u32,
-    ) -> Result<crate::m3::hygiene::HygieneReportResponse, ErrorData> {
-        let runtime = self.reflex_runtime()?;
-        crate::m3::hygiene::report(
-            &runtime,
-            &crate::m3::hygiene::HygieneReportParams {
-                limit: Some(limit),
-                ..Default::default()
-            },
-        )
-    }
-
     pub(crate) fn demo_record_status_snapshot(
         &self,
     ) -> Result<crate::m3::demo_recording::DemoRecordStatusResponse, ErrorData> {
@@ -648,12 +591,13 @@ impl SynapseService {
                 Value::Null,
                 "pending",
             )
-            .with_channel("dashboard"),
+            .with_channel("approval_activation"),
         )?;
         let result = match crate::m3::approvals::decide_approval_from_activation(
             &db, params, by_session,
         ) {
             Ok(response) => {
+                super::permission_gate::signal_decision(&params.approval_id);
                 match super::escalation::ack_from_approval_item_decision(
                     &db,
                     &response.decision.item,
@@ -697,7 +641,7 @@ impl SynapseService {
                     }),
                     "ok",
                 )
-                .with_channel("dashboard"),
+                .with_channel("approval_activation"),
             )?,
             Err(error) => self.command_audit_final(
                 super::command_audit::CommandAuditInput::mcp(
@@ -712,7 +656,7 @@ impl SynapseService {
                     }),
                     "error",
                 )
-                .with_channel("dashboard")
+                .with_channel("approval_activation")
                 .with_error(super::command_audit::command_audit_error_from_error_data(error)),
             )?,
         };
@@ -728,145 +672,6 @@ impl SynapseService {
                     "before_status": response.decision.before_status.as_str(),
                     "after_status": response.decision.after_status.as_str(),
                     "activation_row": &response.activation_row,
-                }),
-            );
-        }
-        result
-    }
-
-    /// Decide a pending approval from the dashboard Approvals inbox (#927).
-    ///
-    /// Unlike [`Self::approval_decide_from_activation`] this needs no one-time
-    /// token — the HTTP route is already loopback + CSRF guarded. It records
-    /// the decision in the durable `CF_KV` queue, wakes any `approval_gate`
-    /// call blocked on this approval so the agent resumes immediately, and
-    /// acknowledges any linked escalation (a no-op for `agent_permission`
-    /// gate rows, which carry no escalation).
-    pub(crate) fn approval_decide_from_dashboard(
-        &self,
-        approval_id: &str,
-        decision: crate::m3::approvals::ApprovalDecision,
-        note: Option<&str>,
-        edited_args: Option<&str>,
-        response: Option<&str>,
-        by_session: &str,
-    ) -> Result<crate::m3::approvals::ApprovalDecideResponse, ErrorData> {
-        let db = self.m3_storage()?;
-        let command_payload = json!({
-            "approval_id": approval_id,
-            "decision": decision.as_str(),
-            "note": note,
-            // #1030: record approve-with-edits / respond in the command audit so
-            // the operator's exact edit/answer is part of the durable trail.
-            "edited_args": edited_args,
-            "response": response,
-        });
-        let command_before = json!({
-            "source_of_truth": "CF_KV approval queue rows plus approval audit rows",
-            "approval_id": approval_id,
-        });
-        self.command_audit_intent(
-            super::command_audit::CommandAuditInput::mcp(
-                "approval_decide",
-                "approval_decision",
-                Some(by_session.to_owned()),
-                Some(by_session.to_owned()),
-                command_payload.clone(),
-                command_before.clone(),
-                Value::Null,
-                "pending",
-            )
-            .with_channel("dashboard"),
-        )?;
-        let params = crate::m3::approvals::ApprovalDecideParams {
-            approval_id: approval_id.to_owned(),
-            decision,
-            note: note.map(str::to_owned),
-            snooze_ms: None,
-            edited_args: edited_args.map(str::to_owned),
-            response: response.map(str::to_owned),
-        };
-        let result = match crate::m3::approvals::decide_approval(&db, &params, by_session) {
-            Ok(response) => {
-                // Wake the blocked gate promptly (the gate also re-reads CF_KV
-                // as source of truth, so this is an optimization, not the
-                // correctness path).
-                super::permission_gate::signal_decision(approval_id);
-                match super::escalation::ack_from_approval_item_decision(
-                    &db,
-                    &response.item,
-                    decision.as_str(),
-                    response.item.decision_note.as_deref(),
-                    by_session,
-                    super::session_registry::unix_time_ms_now(),
-                ) {
-                    Ok(_maybe_escalation) => Ok(response),
-                    Err(error) => {
-                        tracing::error!(
-                            code = "ESCALATION_APPROVAL_DASHBOARD_ACK_FAILED",
-                            approval_id = %approval_id,
-                            decision = %decision.as_str(),
-                            detail = %error.message,
-                            "dashboard decided durable queue row but failed to acknowledge linked escalation"
-                        );
-                        Err(error)
-                    }
-                }
-            }
-            Err(error) => Err(error),
-        };
-        match &result {
-            Ok(response) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "approval_decide",
-                    "approval_decision",
-                    Some(by_session.to_owned()),
-                    Some(by_session.to_owned()),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV approval queue rows plus approval audit rows",
-                        "approval_id": &response.approval_id,
-                        "before_status": response.before_status.as_str(),
-                        "after_status": response.after_status.as_str(),
-                        "item_row": &response.item_row,
-                        "audit_row": &response.audit_row,
-                    }),
-                    "ok",
-                )
-                .with_channel("dashboard"),
-            )?,
-            Err(error) => self.command_audit_final(
-                super::command_audit::CommandAuditInput::mcp(
-                    "approval_decide",
-                    "approval_decision",
-                    Some(by_session.to_owned()),
-                    Some(by_session.to_owned()),
-                    command_payload,
-                    command_before,
-                    json!({
-                        "source_of_truth": "CF_KV approval queue rows plus approval audit rows",
-                    }),
-                    "error",
-                )
-                .with_channel("dashboard")
-                .with_error(
-                    super::command_audit::command_audit_error_from_error_data(error),
-                ),
-            )?,
-        };
-        if let Ok(response) = &result {
-            self.publish_approval_queue_event(
-                APPROVAL_DECISION_EVENT_KIND,
-                &response.approval_id,
-                Some(response.after_status.as_str()),
-                by_session,
-                "dashboard.approval_decide",
-                json!({
-                    "before_status": response.before_status.as_str(),
-                    "after_status": response.after_status.as_str(),
-                    "item_row": &response.item_row,
-                    "audit_row": &response.audit_row,
                 }),
             );
         }
@@ -1064,16 +869,6 @@ impl SynapseService {
             recording,
         ))
     }
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 /// Extract the structured `code` string an `mcp_error` carries in its data

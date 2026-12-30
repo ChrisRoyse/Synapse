@@ -1119,87 +1119,6 @@ impl SynapseService {
 }
 
 impl SynapseService {
-    pub(crate) async fn dashboard_agent_kill_request(
-        &self,
-        params: AgentKillParams,
-    ) -> Result<AgentKillResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_KILL_REQUESTED",
-            kind = TOOL_AGENT_KILL,
-            requested_id = %params.session_id,
-            "dashboard.invocation kind=agent_kill"
-        );
-        self.agent_kill_impl(params, None).await
-    }
-
-    pub(crate) async fn dashboard_fleet_stop_request(
-        &self,
-        params: FleetStopParams,
-    ) -> Result<FleetStopResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_FLEET_STOP_REQUESTED",
-            kind = TOOL_FLEET_STOP,
-            mode = %params.mode,
-            agent_kind_count = params.agent_kinds.len(),
-            "dashboard.invocation kind=fleet_stop"
-        );
-        self.fleet_stop_impl(params, Some("dashboard-fleet")).await
-    }
-
-    pub(crate) fn dashboard_agent_interrupt_request(
-        &self,
-        params: AgentInterruptParams,
-    ) -> Result<AgentInterruptResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_INTERRUPT_REQUESTED",
-            kind = TOOL_AGENT_INTERRUPT,
-            requested_id = %params.session_id,
-            "dashboard.invocation kind=agent_interrupt"
-        );
-        self.agent_interrupt_impl(params, Some("dashboard-agent-detail"))
-    }
-
-    pub(crate) fn dashboard_agent_pause_request(
-        &self,
-        params: AgentPauseParams,
-    ) -> Result<AgentSuspendResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_PAUSE_REQUESTED",
-            kind = TOOL_AGENT_PAUSE,
-            requested_id = %params.session_id,
-            "dashboard.invocation kind=agent_pause"
-        );
-        self.agent_pause_impl(params, Some("dashboard-agent-detail"))
-    }
-
-    pub(crate) fn dashboard_agent_resume_request(
-        &self,
-        params: AgentPauseParams,
-    ) -> Result<AgentSuspendResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_RESUME_REQUESTED",
-            kind = TOOL_AGENT_RESUME,
-            requested_id = %params.session_id,
-            "dashboard.invocation kind=agent_resume"
-        );
-        self.agent_resume_impl(params, Some("dashboard-agent-detail"))
-    }
-
-    pub(crate) async fn dashboard_agent_respawn_request(
-        &self,
-        params: AgentRespawnParams,
-        mcp_url: String,
-    ) -> Result<AgentRespawnResponse, ErrorData> {
-        tracing::info!(
-            code = "DASHBOARD_AGENT_RESPAWN_REQUESTED",
-            kind = TOOL_AGENT_RESPAWN,
-            requested_id = %params.session_id,
-            "dashboard.invocation kind=agent_respawn"
-        );
-        self.agent_respawn_core(params, None, None, Some(mcp_url))
-            .await
-    }
-
     // ------------------------------------------------------------------
     // agent_interrupt
     // ------------------------------------------------------------------
@@ -1575,22 +1494,6 @@ impl SynapseService {
                 row_key: None,
             },
         }
-    }
-
-    pub(crate) fn dashboard_agent_steer(
-        &self,
-        session_id: String,
-        instruction: String,
-        request_receipt: bool,
-    ) -> Result<Value, ErrorData> {
-        dashboard_json_readback(self.agent_steer_impl(
-            AgentSteerParams {
-                session_id,
-                instruction,
-                request_receipt,
-            },
-            Some("dashboard-context"),
-        )?)
     }
 
     // ------------------------------------------------------------------
@@ -2348,7 +2251,7 @@ impl SynapseService {
         request_context: &RequestContext<RoleServer>,
     ) -> Result<AgentRespawnResponse, ErrorData> {
         let caller = super::context::mcp_session_id_from_request_context(request_context)?;
-        self.agent_respawn_core(params, caller, Some(request_context), None)
+        self.agent_respawn_core(params, caller, request_context)
             .await
     }
 
@@ -2356,8 +2259,7 @@ impl SynapseService {
         &self,
         params: AgentRespawnParams,
         caller: Option<String>,
-        request_context: Option<&RequestContext<RoleServer>>,
-        dashboard_mcp_url: Option<String>,
+        request_context: &RequestContext<RoleServer>,
     ) -> Result<AgentRespawnResponse, ErrorData> {
         // Own one spawn-activity generation from respawn entry, before planning
         // or killing the prior process. The inner spawn has its own guard too,
@@ -2530,20 +2432,12 @@ impl SynapseService {
                     format!("AGENT_RESPAWN_REQUEST_BUILD_FAILED: {error}"),
                 )
             })?;
-        let mut request = request;
         if let Err(error) = respawn_activity.ensure("respawn_immediately_before_replacement_spawn")
         {
             finalize_operator_panic("respawn_immediately_before_replacement_spawn", &error)?;
             return Err(error);
         }
-        let spawned = if let Some(request_context) = request_context {
-            self.spawn_agent_journaled(request, request_context).await?
-        } else {
-            if let Some(mcp_url) = dashboard_mcp_url {
-                request.mcp_url = mcp_url;
-            }
-            self.dashboard_spawn_agent_request(request).await?
-        };
+        let spawned = self.spawn_agent_journaled(request, request_context).await?;
         if let Err(error) = respawn_activity.ensure("respawn_after_replacement_spawn") {
             let cleanup = self
                 .cleanup_spawn_response_after_operator_panic(
@@ -4457,15 +4351,6 @@ async fn wait_for_tree_exit_async(process_ids: &[u32], grace_ms: u64) -> (Vec<u3
         }
         tokio::time::sleep(Duration::from_millis(GRACE_POLL_INTERVAL_MS)).await;
     }
-}
-
-fn dashboard_json_readback(value: impl Serialize) -> Result<Value, ErrorData> {
-    serde_json::to_value(value).map_err(|error| {
-        mcp_error(
-            error_codes::TOOL_INTERNAL_ERROR,
-            format!("serialize dashboard agent-control readback: {error}"),
-        )
-    })
 }
 
 fn blocking_worker_join_error(tool: &str, error: tokio::task::JoinError) -> ErrorData {

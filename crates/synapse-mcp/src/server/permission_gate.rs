@@ -10,13 +10,13 @@
 //! 2. **auto-allow** read-only / low-consequence calls instantly — no inbox
 //!    item, no human in the loop (the fatigue guard for a 50-agent fleet);
 //! 3. for risky calls, create a `Pending` `ApprovalKind::AgentPermission` row
-//!    (the same durable `CF_KV` queue the dashboard reads) and **block** until a
+//!    (the same durable `CF_KV` queue clients reads) and **block** until a
 //!    human decides in the Approvals inbox or the deadline elapses;
 //! 4. return Claude the permission verdict as `{"behavior":"allow"|"deny"}` —
 //!    *returning from this call is the agent's resume*. No stdin injection.
 //!
 //! The block is woken instantly by [`signal_decision`] (called from the
-//! dashboard decide path in the same daemon process) and, as a race-proof
+//! approval decide path in the same daemon process) and, as a race-proof
 //! backstop, re-reads the `CF_KV` row as source of truth every poll tick.
 //! On the deadline we decline the row ourselves and return a `deny` carrying a
 //! clear reason — the agent never silently proceeds on a risky action.
@@ -68,7 +68,7 @@ fn gate_timeout() -> Duration {
 }
 
 /// In-process registry of approval ids a gate call is currently blocked on, so
-/// the dashboard decide path can wake the exact waiter instantly.
+/// the decide paths can wake the exact waiter instantly.
 fn waiters() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> {
     static WAITERS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> = OnceLock::new();
     WAITERS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -113,7 +113,7 @@ impl Drop for WaiterRegistration {
 }
 
 /// Wake the gate call blocked on `approval_id` (if any). Called from the
-/// dashboard/MCP decide paths the instant a human resolves the approval.
+/// toast-activation and MCP decide paths the instant a human resolves the approval.
 pub(crate) fn signal_decision(approval_id: &str) {
     if let Ok(map) = waiters().lock() {
         if let Some(notify) = map.get(approval_id) {
@@ -174,7 +174,7 @@ pub struct AgentAskOperatorParams {
 #[tool_router(router = permission_gate_tool_router, vis = "pub(super)")]
 impl SynapseService {
     #[tool(
-        description = "Permission-prompt tool for spawned agents (#927). Claude calls this automatically (via --permission-prompt-tool) when it wants to run a tool not covered by its static allow rules. Read-only / low-consequence calls are auto-allowed instantly; risky calls (destructive or mutating shell, network access, outward-facing or destructive MCP tools) create a Pending approval in the dashboard Approvals inbox and BLOCK until a human approves or denies — the verdict is returned to the still-running agent as {\"behavior\":\"allow\"|\"deny\"}. Not intended for direct human/agent invocation."
+        description = "Permission-prompt tool for spawned agents (#927). Claude calls this automatically (via --permission-prompt-tool) when it wants to run a tool not covered by its static allow rules. Read-only / low-consequence calls are auto-allowed instantly; risky calls (destructive or mutating shell, network access, outward-facing or destructive MCP tools) create a Pending approval (Windows toast + `approval` tool) and BLOCK until a human approves or denies — the verdict is returned to the still-running agent as {\"behavior\":\"allow\"|\"deny\"}. Not intended for direct human/agent invocation."
     )]
     pub async fn approval_gate(
         &self,

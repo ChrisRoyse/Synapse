@@ -478,12 +478,11 @@ A **Windows system-tray (notification-area) companion**, not a graphical screen 
 
 - Registers a window class (`SynapseTrayCompanionWindow`), creates a hidden message-only window, and adds a tray icon (`IDI_APPLICATION`).
 - A background thread polls the daemon every `POLL_MS = 2000` ms and posts `WM_STATUS` to refresh the icon tooltip.
-- Polling: HTTP GET `…/health`, then GET `/dashboard/tray-state.json` (falling back to `/dashboard/state.json`), with bearer auth. Base URL from `SYNAPSE_TRAY_BASE_URL` (default `http://127.0.0.1:7700`); token required from `SYNAPSE_BEARER_TOKEN`. HTTP timeout `30 s`; runs each request on a current-thread tokio runtime.
-- Parses the dashboard JSON into a **`TraySnapshot`** — `recorder_paused`, `demo_armed`, `pending_approvals`, `active_sessions`, `lease_holder`, `daemon_pid`. The tooltip reads e.g. `Synapse recording; demo off; approvals N; sessions M`.
+- Polling: HTTP GET `…/health`, then GET `/tray/state.json`, with bearer auth. Base URL from `SYNAPSE_TRAY_BASE_URL` (default `http://127.0.0.1:7700`); token required from `SYNAPSE_BEARER_TOKEN`. HTTP timeout `30 s`; runs each request on a current-thread tokio runtime.
+- Parses the tray JSON into a **`TraySnapshot`** — `recorder_paused`, `demo_armed`, `pending_approvals`, `active_sessions`, `lease_holder`, `daemon_pid`. The tooltip reads e.g. `Synapse recording; demo off; approvals N; sessions M`.
 - **`DaemonState`** is `Connected(TraySnapshot)` or `Disconnected(String)`.
 - Right/left click opens a popup menu showing (disabled, read-only) recorder state, demo mode, pending approvals, active sessions, and lease holder, plus actions:
-  - **Open dashboard** (`ShellExecuteW` to `…/dashboard`).
-  - **Pause/Resume recording** (POST `/dashboard/timeline/pause` or `/resume`).
+  - **Pause/Resume recording** (POST `/tray/timeline/pause` or `/resume`).
   - **Refresh** (re-poll).
   - **Quit** (`DestroyWindow`).
 - CLI flags: `--status-once` prints the current `TraySnapshot` as pretty JSON and exits; `--help`/`-h` prints usage.

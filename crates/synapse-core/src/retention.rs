@@ -123,7 +123,7 @@ pub const DEFAULTS: [RetentionDefault; 17] = [
     },
     // Durable agent-event journal (#897): the source of truth every Command
     // Center panel reconciles against (fleet metrics, transcripts, cost).
-    // 30 days covers dashboard history without competing with CF_TIMELINE
+    // 30 days covers agent history without competing with CF_TIMELINE
     // for disk; TTL eviction additionally relies on periodic compaction so
     // cold SST files still pass the TTL filter (see storage cf_options).
     RetentionDefault {
@@ -135,7 +135,7 @@ pub const DEFAULTS: [RetentionDefault; 17] = [
     // Normalized spawned-agent transcripts (#900): one row per source JSONL
     // line, re-ingestable from the spawn log files while those exist on
     // disk and the durable record after they are cleaned. Same 30-day
-    // dashboard horizon as the agent-event journal it reconciles with.
+    // history horizon as the agent-event journal it reconciles with.
     RetentionDefault {
         cf: "CF_AGENT_TRANSCRIPTS",
         ttl: RetentionTtl::Days(30),

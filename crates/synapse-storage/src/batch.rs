@@ -115,6 +115,17 @@ impl Worker {
     }
 }
 
+/// Applies a batch and returns once it is synced to the write-ahead log.
+///
+/// The synced WAL is what makes an acknowledged write survive a crash. Do not
+/// add `flush_cf` for durability: it turns every small write into its own SST
+/// plus a WAL rotation, and the next open has to replay all of those logs.
+pub fn write_durable(db: &DB, batch: WriteBatch) -> Result<(), rocksdb::Error> {
+    let mut options = WriteOptions::default();
+    options.set_sync(true);
+    db.write_opt(batch, &options)
+}
+
 fn write_batch(
     db: &DB,
     cf_name: &str,
@@ -136,12 +147,7 @@ fn write_batch(
         batch.put_cf(&cf, key, value);
     }
 
-    let mut options = WriteOptions::default();
-    options.set_sync(true);
-    db.write_opt(batch, &options)
-        .map_err(|error| write_failed(cf_name, error.to_string()))?;
-    db.flush_wal(true)
-        .map_err(|error| write_failed(cf_name, error.to_string()))?;
+    write_durable(db, batch).map_err(|error| write_failed(cf_name, error.to_string()))?;
     synapse_telemetry::metrics::counter!(STORAGE_WRITE_BATCH_FLUSHES_TOTAL, "trigger" => trigger)
         .increment(1);
     Ok(())

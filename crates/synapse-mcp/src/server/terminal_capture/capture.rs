@@ -56,7 +56,7 @@ pub(crate) struct SpawnedCapture {
     pub artifacts: CaptureArtifacts,
 }
 
-/// Ordered live event emitted by the PTY capture loop for dashboard attach.
+/// Ordered live event emitted by the PTY capture loop for live attach.
 #[derive(Clone, Debug)]
 pub(crate) struct TerminalCaptureEvent {
     pub seq: u64,

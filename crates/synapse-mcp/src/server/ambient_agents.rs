@@ -10,7 +10,7 @@
 //! refuses any event without a pre-issued spawn dir, the #900 transcript
 //! ingester only scans the spawn root (and only parses the `stream-json`
 //! stdout vocabulary), and nothing ever journals it — so it never reaches the
-//! state machine or the dashboard. Observability was hard-coupled to the spawn
+//! state machine or clients. Observability was hard-coupled to the spawn
 //! lifecycle.
 //!
 //! This module decouples them. Every interactive `claude` session — spawned or
@@ -19,7 +19,7 @@
 //! per message. That file is the source of truth for an agent Synapse never
 //! launched, and it already exists on disk for sessions running right now. We
 //! discover those files, register each session as an **ambient agent** in the
-//! existing journal → state-machine → `unbound_reads` → dashboard read path,
+//! existing journal → state-machine → `unbound_reads` → read path,
 //! and tail the transcript into `CF_AGENT_TRANSCRIPTS`.
 //!
 //! # Identity
@@ -396,7 +396,7 @@ fn stick_cursor_error(db: &Db, cursor: &mut AmbientCursor, detail: String) -> St
 }
 
 /// Journals the two-row registration (`SpawnRequested` → `SpawnReady`) that
-/// makes an ambient agent exist for the state machine and the dashboard.
+/// makes an ambient agent exist for the state machine and clients.
 fn emit_registration(db: &Db, cursor: &AmbientCursor) -> Result<(), String> {
     let now = unix_time_ns_now();
     let provider = provider_for_agent_kind(AGENT_KIND);

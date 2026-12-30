@@ -4,7 +4,7 @@
 //! `episode_segment` runs the deterministic segmentation engine
 //! ([`synapse_core::episodes::segment_range`]) over `CF_TIMELINE` rows and
 //! persists the resulting episodes in `CF_EPISODES`. `episode_list` and
-//! `episode_get` are the read surface the digest, miner, dashboard, and
+//! `episode_get` are the read surface the digest, miner, and
 //! labeling tasks build on.
 //!
 //! Idempotency model: the requested range is snapped OUTWARD to whole local

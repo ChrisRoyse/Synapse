@@ -748,7 +748,7 @@ fn read_secret_row_optional(
 }
 
 /// Returns whether an encrypted API key is stored for `name` without decrypting
-/// it. Used to surface `has_api_key_secret` to the dashboard.
+/// it. Used to surface `has_api_key_secret` to clients.
 pub fn model_secret_present(db: &Arc<Db>, name: &str) -> Result<bool, ErrorData> {
     Ok(read_secret_row_optional(db, &secret_row_key(name)?)?.is_some())
 }
@@ -891,7 +891,7 @@ pub fn resolve_local_model_api_key(
             "model": row.name,
             "api_key_env_var": env_var,
             "sources_checked": ["dpapi_secret_store", "process_env"],
-            "remediation": "store a key via local_model_update { name, api_key } or the dashboard Add/Edit API Model form, or set the environment variable before launching the daemon",
+            "remediation": "store a key via local_model_update { name, api_key }, or set the environment variable before launching the daemon",
             "source_of_truth": cf::CF_KV,
         }),
     ))

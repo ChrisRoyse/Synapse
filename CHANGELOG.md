@@ -12,6 +12,14 @@
 
 ## Unreleased
 
+- Removed the browser dashboard and every `/dashboard/*` route. The tray app now
+  uses `/tray/state.json` and `/tray/timeline/{pause,resume}`; it and the daemon
+  must be updated together.
+- Deploy builds are incremental, and a new checkout reuses compiled dependencies
+  instead of rebuilding them.
+- Faster startup: the lifecycle ledger is rewritten only when it needs repair,
+  and small storage writes are made durable by a synced WAL write instead of
+  forcing one SST file and one WAL file each.
 - `browser_debugger` emulate accepts `background_render=true`: an inactive tab
   renders and lazy-loads as if visible, without being activated, until reset.
 - `browser_dom` gained `text` (rendered text of a page or selector, in pages)

@@ -819,35 +819,6 @@ impl AgentCostQueryPlan {
 }
 
 impl SynapseService {
-    pub(crate) fn dashboard_agent_cost_snapshot(&self) -> Result<AgentCostResponse, ErrorData> {
-        // Bounded default window (#1328): an unbounded fleet rollup scans the
-        // entire retained CF_AGENT_TRANSCRIPTS and (correctly) fails closed with
-        // AGENT_COST_SCAN_BUDGET_EXHAUSTED rather than under-report. This window is
-        // necessary but NOT yet sufficient: CF_AGENT_TRANSCRIPTS is spawn-keyed,
-        // not time-keyed, so `since_ns` is a post-read filter that cannot prune the
-        // scan — the dashboard cost panel still needs a recent-spawn-scoped rollup
-        // (enumerate spawns active in the window from CF_AGENT_EVENTS, then scan
-        // only those spawn prefixes) or an indexed cost SoT to clear the budget.
-        // Tracked in #1328. Explicit MCP agent_cost calls keep the fail-closed contract.
-        let since_ns = super::agent_events::unix_time_ns_now()
-            .saturating_sub(super::agent_stats::DASHBOARD_ANALYTICS_WINDOW_NS);
-        // Enumerate spawns active in the window from the (time-stamped, much
-        // smaller) CF_AGENT_EVENTS journal, then roll up cost over ONLY those
-        // spawns' transcript prefixes — CF_AGENT_TRANSCRIPTS is spawn-keyed, so a
-        // bare since_ns cannot prune the full-table scan (#1328).
-        let db = self.agent_cost_db()?;
-        let recent_spawn_ids = collect_recent_spawn_ids(&db, since_ns)?;
-        let plan = AgentCostQueryPlan::from_params(AgentCostParams {
-            spawn_id: None,
-            all_history: false,
-            since_ns: Some(since_ns),
-            until_ns: None,
-            include_per_turn: true,
-            group_by: vec![AgentCostGroupBy::Template, AgentCostGroupBy::Task],
-        })?;
-        self.agent_cost_impl_scoped(plan, Some(&recent_spawn_ids))
-    }
-
     fn agent_cost_db(&self) -> Result<std::sync::Arc<Db>, ErrorData> {
         let state = self.m3_state_handle();
         let mut guard = state.lock().map_err(|_error| {
@@ -1025,7 +996,7 @@ impl SynapseService {
                         format!(
                             "AGENT_COST_SCAN_BUDGET_EXHAUSTED after {MAX_SCAN_ROWS_PER_CALL} \
                              CF_AGENT_TRANSCRIPTS rows across the window-active spawn set; \
-                             narrow the dashboard window — a truncated rollup would under-report cost"
+                             narrow the window — a truncated rollup would under-report cost"
                         ),
                     ));
                 }
@@ -2445,57 +2416,6 @@ fn build_spawn_task_map(db: &Db) -> Result<SpawnTaskMap, ErrorData> {
         }
     }
     Ok(map)
-}
-
-/// Collects the spawn ids with at least one `CF_AGENT_EVENTS` row at or after
-/// `since_ns` — i.e. the spawns active within the dashboard window (#1328). The
-/// events journal is time-stamped and far smaller than the transcript store, so
-/// this scan is bounded by the event budget; the returned set lets the cost
-/// rollup scan only those spawns' transcript prefixes instead of the whole CF.
-fn collect_recent_spawn_ids(db: &Db, since_ns: u64) -> Result<Vec<String>, ErrorData> {
-    let mut ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut scanned: u64 = 0;
-    let mut start: Vec<u8> = Vec::new();
-    loop {
-        if usize::try_from(scanned).unwrap_or(usize::MAX) >= MAX_EVENT_SCAN_ROWS_PER_CALL {
-            return Err(mcp_error(
-                error_codes::TOOL_INTERNAL_ERROR,
-                format!(
-                    "AGENT_COST_EVENT_SCAN_BUDGET_EXHAUSTED after {MAX_EVENT_SCAN_ROWS_PER_CALL} \
-                     CF_AGENT_EVENTS rows collecting window-active spawns; narrow the window"
-                ),
-            ));
-        }
-        let (rows, more) = db
-            .scan_cf_from(cf::CF_AGENT_EVENTS, &start, SCAN_CHUNK_ROWS)
-            .map_err(|error| mcp_error(error.code(), error.to_string()))?;
-        if rows.is_empty() {
-            break;
-        }
-        for (_key, value) in &rows {
-            scanned += 1;
-            let record: AgentEventRecord = serde_json::from_slice(value).map_err(|error| {
-                mcp_error(
-                    error_codes::TOOL_INTERNAL_ERROR,
-                    format!("AGENT_EVENT_ROW_CORRUPT: row failed to decode: {error}"),
-                )
-            })?;
-            if record.ts_ns < since_ns {
-                continue;
-            }
-            if let Some(spawn_id) = record.spawn_id.clone() {
-                ids.insert(spawn_id);
-            }
-        }
-        if !more {
-            break;
-        }
-        let Some((last, _value)) = rows.last() else {
-            break;
-        };
-        start = key_after(last);
-    }
-    Ok(ids.into_iter().collect())
 }
 
 /// Builds the durable spawn→template join (#909) by scanning the

@@ -2265,7 +2265,7 @@ impl ToolProfileKind {
     fn label(self) -> &'static str {
         match self {
             Self::NormalAgent => "normal_agent",
-            Self::BrowserControl => "dashboard/browser-control task",
+            Self::BrowserControl => "browser-control task",
             Self::BrowserDebugger => "browser-debugger task",
             Self::BreakGlass => "break-glass/admin",
             Self::FullCapability => "full-capability local-model agent",

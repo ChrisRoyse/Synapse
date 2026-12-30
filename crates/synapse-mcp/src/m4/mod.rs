@@ -72,7 +72,6 @@ const SHELL_OUTPUT_CAP_BYTES: usize = 1024 * 1024;
 const SHELL_CLEANUP_CAPTURE_CAP_BYTES: u64 = 1024 * 1024;
 pub(crate) const SHELL_JOB_TAIL_DEFAULT_BYTES: u64 = 64 * 1024;
 const SHELL_JOB_TAIL_MAX_BYTES: u64 = 1024 * 1024;
-const SHELL_JOB_DASHBOARD_TAIL_BYTES: u64 = 2 * 1024;
 const SHELL_JOB_ID_MAX_BYTES: usize = 128;
 const SHELL_COMMAND_METADATA_POLICY: &str = "safe_display_v1";
 const SHELL_ARG_DISPLAY_MAX_BYTES: usize = 160;
@@ -600,22 +599,6 @@ pub struct ActRunShellStatusResponse {
     pub stderr_tail: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ShellJobsDashboardSnapshot {
-    pub source_of_truth: String,
-    pub job_root: Option<String>,
-    pub max_jobs: usize,
-    pub job_count: usize,
-    pub returned_count: usize,
-    pub running_count: usize,
-    pub terminal_count: usize,
-    pub status_files_read: usize,
-    pub skipped_invalid_job_dirs: usize,
-    pub skipped_unreadable_status_files: usize,
-    pub rows: Vec<ActRunShellStatusResponse>,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ActRunShellJobDiagnostics {
@@ -1051,7 +1034,7 @@ pub struct ActSpawnAgentParams {
     pub model: Option<String>,
     /// Local-model only: registry row name to launch through the #931 runner.
     /// `model` is accepted as a legacy alias when `kind/cli=local_model`, but
-    /// `model_ref` is the explicit field used by templates and the dashboard.
+    /// `model_ref` is the explicit field used by templates.
     #[serde(default)]
     #[schemars(default)]
     pub model_ref: Option<String>,
@@ -1313,17 +1296,6 @@ pub struct ActSpawnAgentLogPaths {
 #[must_use]
 pub fn default_agent_spawn_mcp_url() -> String {
     "http://127.0.0.1:7700/mcp".to_owned()
-}
-
-/// Builds the MCP URL a spawned agent should phone home to, anchored to the
-/// daemon's *actual* HTTP bind address rather than the hardcoded default. A
-/// daemon running on a non-default port (e.g. an isolated local verification
-/// instance, or a future multi-daemon layout) must hand its children its own
-/// endpoint, or they connect to the wrong daemon's tools. Loopback is preserved
-/// verbatim.
-#[must_use]
-pub fn agent_spawn_mcp_url_for_bind(bind_addr: std::net::SocketAddr) -> String {
-    format!("http://{bind_addr}/mcp")
 }
 
 #[must_use]
@@ -6571,133 +6543,6 @@ pub fn reap_stale_shell_jobs_on_startup() -> Result<ShellJobCorruptRecoveryReadb
     Ok(corrupt_readback)
 }
 
-pub fn shell_jobs_dashboard_snapshot(
-    max_jobs: usize,
-) -> Result<ShellJobsDashboardSnapshot, ErrorData> {
-    let root = shell_durable_job_root_dir()?;
-    let source_of_truth = format!("durable shell status files under {}", path_string(&root));
-    if !root.exists() {
-        return Ok(ShellJobsDashboardSnapshot {
-            source_of_truth,
-            job_root: Some(path_string(&root)),
-            max_jobs,
-            job_count: 0,
-            returned_count: 0,
-            running_count: 0,
-            terminal_count: 0,
-            status_files_read: 0,
-            skipped_invalid_job_dirs: 0,
-            skipped_unreadable_status_files: 0,
-            rows: Vec::new(),
-        });
-    }
-
-    let entries = fs::read_dir(&root).map_err(|error| {
-        shell_tool_error(
-            error_codes::STORAGE_READ_FAILED,
-            format!("dashboard shell job snapshot failed to read shell job root: {error}"),
-            json!({
-                "code": error_codes::STORAGE_READ_FAILED,
-                "path": root,
-                "reason": "dashboard_shell_job_root_read_failed",
-            }),
-        )
-    })?;
-
-    let mut job_ids = Vec::new();
-    let mut skipped_invalid_job_dirs = 0usize;
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_error) => {
-                skipped_invalid_job_dirs = skipped_invalid_job_dirs.saturating_add(1);
-                continue;
-            }
-        };
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(job_id) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(ToOwned::to_owned)
-        else {
-            skipped_invalid_job_dirs = skipped_invalid_job_dirs.saturating_add(1);
-            continue;
-        };
-        if validate_shell_job_id(&job_id).is_err() {
-            skipped_invalid_job_dirs = skipped_invalid_job_dirs.saturating_add(1);
-            continue;
-        }
-        job_ids.push(job_id);
-    }
-    let job_count = job_ids.len();
-    let mut candidates = Vec::new();
-    let mut status_files_read = 0usize;
-    let mut skipped_unreadable_status_files = 0usize;
-    for job_id in job_ids {
-        let paths = shell_job_paths_from_root(&root, &job_id);
-        match read_shell_job_status(&paths.status_path, &job_id) {
-            Ok(job) => {
-                status_files_read = status_files_read.saturating_add(1);
-                candidates.push((job_id, shell_job_dashboard_sort_key(&job)));
-            }
-            Err(_error) => {
-                skipped_unreadable_status_files = skipped_unreadable_status_files.saturating_add(1);
-            }
-        }
-    }
-    candidates.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| right.0.cmp(&left.0)));
-
-    let mut rows = Vec::new();
-    let mut running_count = 0usize;
-    let mut terminal_count = 0usize;
-    for (job_id, _sort_key) in candidates.into_iter().take(max_jobs) {
-        match shell_job_status(
-            &ActRunShellStatusParams {
-                job_id,
-                tail_bytes: SHELL_JOB_DASHBOARD_TAIL_BYTES,
-            },
-            None,
-        ) {
-            Ok(status) => {
-                if status.running {
-                    running_count = running_count.saturating_add(1);
-                }
-                if shell_job_terminal_status(&status.job.status) {
-                    terminal_count = terminal_count.saturating_add(1);
-                }
-                rows.push(status);
-            }
-            Err(_error) => {
-                skipped_unreadable_status_files = skipped_unreadable_status_files.saturating_add(1);
-            }
-        }
-    }
-
-    Ok(ShellJobsDashboardSnapshot {
-        source_of_truth,
-        job_root: Some(path_string(&root)),
-        max_jobs,
-        job_count,
-        returned_count: rows.len(),
-        running_count,
-        terminal_count,
-        status_files_read,
-        skipped_invalid_job_dirs,
-        skipped_unreadable_status_files,
-        rows,
-    })
-}
-
-fn shell_job_dashboard_sort_key(job: &ActRunShellJobStatus) -> String {
-    job.completed_at
-        .as_deref()
-        .unwrap_or(job.started_at.as_str())
-        .to_owned()
-}
-
 pub fn run_shell_idempotency_row_key(
     params: &ActRunShellParams,
     session_id: Option<&str>,
@@ -11915,7 +11760,7 @@ fn sync_directory_entry_parent(directory: &Path) -> io::Result<()> {
 /// when the destination is being read concurrently: a reader can transiently
 /// see `ERROR_FILE_NOT_FOUND` (2) — the destination momentarily does not exist
 /// mid-replace — as well as `ERROR_SHARING_VIOLATION` (32) or
-/// `ERROR_ACCESS_DENIED` (5). A status poll, cleanup scan, or dashboard read
+/// `ERROR_ACCESS_DENIED` (5). A status poll, cleanup scan, or snapshot read
 /// racing the monitor's frequent status updates must not fail spuriously, so we
 /// retry within a bounded window (mirroring the writer's own move retry).
 ///
@@ -11966,7 +11811,7 @@ fn read_shell_status_bytes_with_retry_observer(
     // a wall-clock budget is spent while this thread is descheduled, so a 500 ms
     // window can yield only one or two real open attempts before "expiring" and
     // surfacing a spurious transient error to a status poll, cleanup scan, or
-    // dashboard read (the confirmed class behind the #1608 multiwriter flake). A
+    // snapshot read (the confirmed class behind the #1608 multiwriter flake). A
     // fixed attempt count guarantees that many real retries regardless of
     // scheduling, with exponential backoff so a transient AV/indexer lock or an
     // in-flight atomic replace has escalating time to clear. Bounds mirror the

@@ -31,17 +31,16 @@ mod tray {
             UI::{
                 Shell::{
                     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-                    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
+                    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
                 },
                 WindowsAndMessaging::{
                     AppendMenuW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreatePopupMenu,
                     CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos,
                     GetMessageW, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE,
-                    LoadImageW, MB_ICONERROR, MB_OK, MENU_ITEM_FLAGS, MF_DISABLED, MF_GRAYED,
-                    MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, RegisterClassW,
-                    SW_SHOWNORMAL, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-                    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_COMMAND,
-                    WM_CREATE, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+                    LoadImageW, MENU_ITEM_FLAGS, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+                    MSG, PostMessageW, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
+                    TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+                    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
                     WS_OVERLAPPEDWINDOW,
                 },
             },
@@ -52,7 +51,6 @@ mod tray {
     const WM_TRAY: u32 = WM_APP + 0x510;
     const WM_STATUS: u32 = WM_APP + 0x511;
     const TRAY_UID: u32 = 0x5100;
-    const MENU_OPEN_DASHBOARD: usize = 1001;
     const MENU_TOGGLE_RECORDING: usize = 1002;
     const MENU_REFRESH: usize = 1003;
     const MENU_QUIT: usize = 1004;
@@ -248,9 +246,8 @@ mod tray {
             }
             WM_COMMAND => {
                 let command = wparam.0 & 0xffff;
-                if let Some(app) = app_from_window(hwnd) {
+                if app_from_window(hwnd).is_some() {
                     match command {
-                        MENU_OPEN_DASHBOARD => open_dashboard(app),
                         MENU_TOGGLE_RECORDING => {
                             if let Some(app) = clone_app_from_window(hwnd) {
                                 thread::spawn(move || {
@@ -385,7 +382,6 @@ mod tray {
     }
 
     unsafe fn populate_menu(menu: HMENU, state: &DaemonState) -> Result<()> {
-        append(menu, MENU_OPEN_DASHBOARD, "Open dashboard", MF_STRING)?;
         append(menu, 0, "", MF_SEPARATOR)?;
         match state {
             DaemonState::Connected(snapshot) => {
@@ -486,35 +482,12 @@ mod tray {
             Err(error) => bail!("{error:#}"),
         };
         let endpoint = if paused {
-            "/dashboard/timeline/resume"
+            "/tray/timeline/resume"
         } else {
-            "/dashboard/timeline/pause"
+            "/tray/timeline/pause"
         };
         post_json(app, endpoint, "{}")?;
         refresh_snapshot(app)
-    }
-
-    fn open_dashboard(app: &AppState) {
-        let url = wide(&format!("{}/dashboard", app.base_url.trim_end_matches('/')));
-        unsafe {
-            let result = ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(url.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-            if result.0 as isize <= 32 {
-                let message = wide("Opening the Synapse dashboard failed");
-                let _ = MessageBoxW(
-                    None,
-                    PCWSTR(message.as_ptr()),
-                    w!("Synapse"),
-                    MB_OK | MB_ICONERROR,
-                );
-            }
-        }
     }
 
     fn poll_state(app: &AppState) -> Result<TraySnapshot> {
@@ -544,32 +517,21 @@ mod tray {
             if !health.ok {
                 bail!("daemon health returned ok=false");
             }
-            let state = fetch_dashboard_state(&client, base, &app.token).await?;
+            let state = fetch_tray_state(&client, base, &app.token).await?;
             Ok(parse_snapshot(&health, &state))
         })
     }
 
-    async fn fetch_dashboard_state(
+    async fn fetch_tray_state(
         client: &reqwest::Client,
         base: &str,
         token: &str,
-    ) -> Result<DashboardState> {
-        match fetch_dashboard_text(client, base, token, "/dashboard/tray-state.json").await {
-            Ok(body) => serde_json::from_str(&body).context("decode /dashboard/tray-state.json"),
-            Err(tray_error) => {
-                let body = fetch_dashboard_text(client, base, token, "/dashboard/state.json")
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "GET /dashboard/tray-state.json failed ({tray_error:#}); fallback GET /dashboard/state.json"
-                        )
-                    })?;
-                serde_json::from_str(&body).context("decode /dashboard/state.json")
-            }
-        }
+    ) -> Result<TrayState> {
+        let body = fetch_text(client, base, token, "/tray/state.json").await?;
+        serde_json::from_str(&body).context("decode /tray/state.json")
     }
 
-    async fn fetch_dashboard_text(
+    async fn fetch_text(
         client: &reqwest::Client,
         base: &str,
         token: &str,
@@ -613,7 +575,7 @@ mod tray {
         })
     }
 
-    fn parse_snapshot(health: &HealthResponse, state: &DashboardState) -> TraySnapshot {
+    fn parse_snapshot(health: &HealthResponse, state: &TrayState) -> TraySnapshot {
         let recorder_paused = state
             .timeline
             .data
@@ -685,20 +647,20 @@ mod tray {
     }
 
     #[derive(Deserialize)]
-    struct DashboardState {
-        sessions: DashboardPanel,
-        timeline: DashboardPanel,
-        approvals: DashboardPanel,
+    struct TrayState {
+        sessions: TrayPanel,
+        timeline: TrayPanel,
+        approvals: TrayPanel,
         #[serde(default)]
-        lease: DashboardPanel,
+        lease: TrayPanel,
         #[serde(default)]
-        demo_recording: DashboardPanel,
+        demo_recording: TrayPanel,
         #[serde(default)]
-        hygiene: DashboardPanel,
+        hygiene: TrayPanel,
     }
 
     #[derive(Default, Deserialize)]
-    struct DashboardPanel {
+    struct TrayPanel {
         #[serde(default)]
         data: serde_json::Value,
     }

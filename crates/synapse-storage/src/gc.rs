@@ -470,7 +470,7 @@ fn remove_count(
     before_estimated_num_keys: Option<u64>,
 ) -> usize {
     let count = match budget.unit {
-        // Explicit row cap (storage_gc_once / dashboard "cap at N"): evict exactly
+        // Explicit row cap (storage_gc_once): evict exactly
         // the overage so the column family lands precisely at `soft_cap`. This is
         // an operator-driven, one-shot action — there is no minimum batch, so
         // capping a 140-row store at 136 removes 4 rows, not a forced quarter.

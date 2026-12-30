@@ -3,7 +3,7 @@
 //! A read-only daily/weekly activity summary derived **entirely** from the
 //! authoritative episode store (`CF_EPISODES`, #846/#847) plus the mined
 //! routine store (`CF_ROUTINES`, #848). It answers "where did my time go" for
-//! the dashboard and a future notify path: time by app, top documents/sites,
+//! agents and a future notify path: time by app, top documents/sites,
 //! per-day active/idle split, and the mined routines whose own recorded
 //! evidence episodes fall inside the period.
 //!

@@ -23,7 +23,7 @@ The `synapse-mcp` binary is the Synapse daemon: a Model Context Protocol (MCP) s
 The server runs in one of two transport modes:
 
 - **stdio** (`--mode stdio`, default) — an embedded full daemon speaking JSON-RPC over stdin/stdout via `rmcp::transport::stdio()`. This is a complete daemon: it opens RocksDB and owns its own input lease and session registries.
-- **HTTP / SSE** (`--mode http`) — an axum HTTP server (default bind `127.0.0.1:7700`) exposing the rmcp Streamable HTTP transport at `/mcp`, plus a separate daemon-owned SSE event channel at `/events`, a `/health` endpoint, dashboard routes, and Chrome native-host bridge routes.
+- **HTTP / SSE** (`--mode http`) — an axum HTTP server (default bind `127.0.0.1:7700`) exposing the rmcp Streamable HTTP transport at `/mcp`, plus a separate daemon-owned SSE event channel at `/events`, a `/health` endpoint, tray routes, and Chrome native-host bridge routes.
 
 Because a daemon owns a process-global input lease and a single RocksDB directory, **only one daemon may own a given DB path at a time** (enforced via `single_instance.rs`, section 5). Stdio-only clients that need to reach the shared HTTP daemon use the thin `--mode connect` bridge rather than spawning a second daemon.
 
@@ -177,7 +177,7 @@ The axum router merges two groups:
 | GET | `/chrome-debugger/native/next` | — |
 | GET | `/chrome-debugger/native/ws` | WebSocket |
 
-**`dashboard_routes`** — merged separately, **not** behind the auth/session middleware: `GET /dashboard`, `/dashboard/assets/*`, `/dashboard/state.json`, `/dashboard/events`, plus many `POST /dashboard/...` control endpoints (spawn-agent, tasks, timeline, routines, storage, templates, approval/decide), and `GET /approval/activate` (consumed by the approval-protocol child, section 5).
+**`local_routes`** — merged separately, **not** behind the auth/session middleware but restricted to a loopback bind and `Host`: `GET /tray/state.json`, `POST /tray/timeline/pause`, `POST /tray/timeline/resume` (all used by `synapse-overlay`), and `GET /approval/activate` (consumed by the approval-protocol child, section 5).
 
 ### 4.3 Auth (`http/auth.rs`)
 

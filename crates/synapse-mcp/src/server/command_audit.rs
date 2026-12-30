@@ -15,8 +15,6 @@ use crate::m1::mcp_error;
 const COMMAND_AUDIT_ROW_KIND: &str = "command_audit";
 const COMMAND_AUDIT_SCHEMA_VERSION: u32 = 1;
 const COMMAND_AUDIT_PAYLOAD_MAX_BYTES: usize = 8192;
-const COMMAND_AUDIT_SNAPSHOT_SCAN_LIMIT: usize = 1000;
-const COMMAND_AUDIT_SNAPSHOT_ROW_LIMIT: usize = 100;
 const COMMAND_AUDIT_QUERY_DEFAULT_LIMIT: usize = 100;
 const COMMAND_AUDIT_QUERY_MAX_LIMIT: usize = 250;
 const COMMAND_AUDIT_QUERY_DEFAULT_SCAN_LIMIT: usize = 1000;
@@ -55,36 +53,6 @@ pub(crate) struct CommandAuditRowReadback {
     pub key_hex: String,
     pub value_len_bytes: u64,
     pub value_sha256: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct CommandAuditSnapshot {
-    pub source_of_truth: &'static str,
-    pub scanned_rows: usize,
-    pub row_count: usize,
-    pub rows: Vec<CommandAuditSnapshotRow>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct CommandAuditSnapshotRow {
-    pub key_hex: String,
-    pub audit_id: String,
-    pub ts_ns: u64,
-    pub phase: String,
-    pub actor_session_id: Option<String>,
-    pub tool: String,
-    pub verb: String,
-    pub channel: String,
-    pub target_session_id: Option<String>,
-    pub payload_sha256: Option<String>,
-    pub payload_bounded: Option<Value>,
-    pub payload_truncated: bool,
-    pub target: Option<Value>,
-    pub before: Option<Value>,
-    pub after: Option<Value>,
-    pub outcome: String,
-    pub error_code: Option<String>,
-    pub source_of_truth: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,36 +195,6 @@ impl SynapseService {
         input: CommandAuditInput,
     ) -> Result<CommandAuditRowReadback, ErrorData> {
         self.write_command_audit_row("final", input)
-    }
-
-    pub(crate) fn command_audit_snapshot(&self) -> Result<CommandAuditSnapshot, ErrorData> {
-        let runtime = self.reflex_runtime()?;
-        let runtime = runtime.lock().map_err(|_error| {
-            command_audit_internal_error("reflex runtime lock poisoned while reading command audit")
-        })?;
-        let rows = runtime
-            .storage_cf_tail_rows(cf::CF_ACTION_LOG, COMMAND_AUDIT_SNAPSHOT_SCAN_LIMIT)
-            .map_err(|error| mcp_error(error.code(), error.to_string()))?;
-        let scanned_rows = rows.len();
-        let mut parsed = Vec::new();
-        for (key, value) in rows.into_iter().rev() {
-            let Ok(row) = synapse_storage::decode_json::<Value>(&value) else {
-                continue;
-            };
-            if row.get("row_kind").and_then(Value::as_str) != Some(COMMAND_AUDIT_ROW_KIND) {
-                continue;
-            }
-            parsed.push(command_audit_snapshot_row(&key, &row));
-            if parsed.len() >= COMMAND_AUDIT_SNAPSHOT_ROW_LIMIT {
-                break;
-            }
-        }
-        Ok(CommandAuditSnapshot {
-            source_of_truth: cf::CF_ACTION_LOG,
-            scanned_rows,
-            row_count: parsed.len(),
-            rows: parsed,
-        })
     }
 
     pub(crate) fn command_audit_query(
@@ -719,45 +657,6 @@ fn sensitive_key(key: &str) -> bool {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
-}
-
-fn command_audit_snapshot_row(key: &[u8], row: &Value) -> CommandAuditSnapshotRow {
-    let actor = row.get("actor").and_then(Value::as_object);
-    CommandAuditSnapshotRow {
-        key_hex: hex_encode(key),
-        audit_id: string_field(row, "audit_id"),
-        ts_ns: row.get("ts_ns").and_then(Value::as_u64).unwrap_or_default(),
-        phase: string_field(row, "phase"),
-        actor_session_id: actor
-            .and_then(|actor| actor.get("session_id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        tool: string_field(row, "tool"),
-        verb: string_field(row, "verb"),
-        channel: string_field(row, "channel"),
-        target_session_id: row
-            .get("target_session_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        payload_sha256: row
-            .get("payload_sha256")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        payload_bounded: row.get("payload_bounded").cloned(),
-        payload_truncated: row
-            .get("payload_truncated")
-            .and_then(Value::as_bool)
-            .unwrap_or_default(),
-        target: row.get("target").cloned(),
-        before: row.get("before").cloned(),
-        after: row.get("after").cloned(),
-        outcome: string_field(row, "outcome"),
-        error_code: row
-            .get("error_code")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        source_of_truth: row.get("source_of_truth").cloned(),
-    }
 }
 
 fn command_audit_query_row(key: &[u8], encoded_value: &[u8], row: Value) -> CommandAuditQueryRow {

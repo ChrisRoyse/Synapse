@@ -4164,7 +4164,7 @@ fn system_prompt(tool_exposure: ToolExposure, tools: &[Tool]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "{BASE}\n\nYour provider caps tool count below the full Synapse surface, so tools route through two meta-tools:\n- {SYNAPSE_TOOL_CATALOG} — list/inspect tools (name=<tool> for one, query=<text> to search).\n- {SYNAPSE_TOOL_CALL} {{name, arguments}} — execute any real Synapse tool.\nThis reaches every Synapse tool (perception, action, agent, task, dashboard, local-model). Tools: {names}",
+                "{BASE}\n\nYour provider caps tool count below the full Synapse surface, so tools route through two meta-tools:\n- {SYNAPSE_TOOL_CATALOG} — list/inspect tools (name=<tool> for one, query=<text> to search).\n- {SYNAPSE_TOOL_CALL} {{name, arguments}} — execute any real Synapse tool.\nThis reaches every Synapse tool (perception, action, agent, task, local-model). Tools: {names}",
             )
         }
         // Internalized: the surface is in the weights and the model was trained

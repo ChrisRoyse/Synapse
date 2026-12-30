@@ -2177,7 +2177,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "List durable attention escalations (CF_KV) with full ladder state: severity, attention state, the minimum context package, on-PC toast delivery, each off-machine channel attempt (ok/failed+reason — never summarized away), acknowledgment, and TTL. Filter by status and anchor. Read-only; this is the data the dashboard hygiene/attention panels render."
+        description = "List durable attention escalations (CF_KV) with full ladder state: severity, attention state, the minimum context package, on-PC toast delivery, each off-machine channel attempt (ok/failed+reason — never summarized away), acknowledgment, and TTL. Filter by status and anchor. Read-only."
     )]
     pub async fn escalation_list(
         &self,

@@ -1383,6 +1383,39 @@ function Get-SynapseReleaseBuildFailureKind {
     }
 }
 
+function Initialize-SynapseBuildTargetFromSibling {
+    # A checkout at a new path gets an empty target, which used to mean
+    # recompiling every dependency (RocksDB included) from scratch. Registry
+    # dependencies do not depend on the checkout path, so copy them from the most
+    # recently built sibling target. Workspace crates (synapse-*) are never
+    # copied: reusing those across checkouts is the mtime poisoning that
+    # per-checkout targets exist to prevent.
+    param(
+        [Parameter(Mandatory=$true)][string]$TargetRoot,
+        [Parameter(Mandatory=$true)][string]$Target
+    )
+    $destination = Join-Path $Target 'release'
+    if ((Test-Path -LiteralPath $destination) -or -not (Test-Path -LiteralPath $TargetRoot)) { return }
+    $donor = Get-ChildItem -LiteralPath $TargetRoot -Directory |
+        Where-Object { $_.FullName -ine $Target } |
+        ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'release\.fingerprint') -Force -ErrorAction SilentlyContinue } |
+        Sort-Object LastWriteTimeUtc -Descending |
+        Select-Object -First 1
+    if (-not $donor) { Info "No sibling build target to reuse; dependencies compile once for this checkout."; return }
+    $source = Split-Path -Parent $donor.FullName
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    & robocopy.exe $source $destination /E /COPY:DAT /DCOPY:DAT /MT:16 /R:1 /W:1 /NFL /NDL /NJH /NJS /NP `
+        /XD incremental 'synapse-*' /XF 'synapse*' 'libsynapse*' .cargo-lock | Out-Null
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -ge 8) {
+        Remove-Item -LiteralPath $destination -Recurse -Force
+        Info "WARN: SYNAPSE_BUILD_TARGET_SEED_FAILED source=$source robocopy_exit=$code; removed the partial copy, building dependencies from scratch."
+        return
+    }
+    Info ("Reused compiled dependencies from {0} in {1:n0}s." -f $source, $watch.Elapsed.TotalSeconds)
+}
+
 function Get-SynapseCargoVersionFailureKind {
     param([Parameter(Mandatory=$true)]$Diagnostics)
 
@@ -6224,7 +6257,9 @@ if (-not $SkipBuild) {
         $sourceHash = ([System.Security.Cryptography.SHA1]::Create().ComputeHash($sourceBytes) |
             ForEach-Object { $_.ToString('x2') }) -join ''
         $sourceLeaf = (Split-Path $resolvedSource -Leaf) -replace '[^A-Za-z0-9._-]', '_'
-        $CargoTarget = Join-Path $CargoTarget "$sourceLeaf-$($sourceHash.Substring(0,12))"
+        $cargoTargetRoot = $CargoTarget
+        $CargoTarget = Join-Path $cargoTargetRoot "$sourceLeaf-$($sourceHash.Substring(0,12))"
+        Initialize-SynapseBuildTargetFromSibling -TargetRoot $cargoTargetRoot -Target $CargoTarget
         Info "Per-checkout build target: $CargoTarget (source: $resolvedSource)"
     }
     New-Item -ItemType Directory -Force -Path $CargoTarget, $LogDir | Out-Null

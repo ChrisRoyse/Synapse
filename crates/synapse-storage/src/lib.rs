@@ -34,6 +34,8 @@ pub use pressure::{DiskPressureLevel, PressureProbeReadback, PressureReport, Pre
 const MIB: usize = 1024 * 1024;
 const DEFAULT_WRITE_BUFFER_BYTES: usize = 64 * MIB;
 const MODEL_CACHE_WRITE_BUFFER_BYTES: usize = 256 * MIB;
+/// Bounds how much WAL a restart can have to replay.
+const MAX_TOTAL_WAL_BYTES: u64 = 64 * 1024 * 1024;
 const BLOCK_CACHE_BYTES: usize = 64 * MIB;
 const SCHEMA_VERSION_KEY: &[u8] = b"__schema_version";
 const TIMELINE_PERIODIC_COMPACTION_SECONDS: u64 = 86_400;
@@ -238,18 +240,10 @@ impl Db {
         for (key, value) in kvs {
             batch.put_cf(&cf, key, value);
         }
-        self.inner
-            .write(batch)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })?;
-        self.inner
-            .flush_cf(&cf)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })
+        batch::write_durable(&self.inner, batch).map_err(|source| StorageError::WriteFailed {
+            cf_name: cf_name.to_owned(),
+            detail: source.to_string(),
+        })
     }
 
     /// Writes key/value batches across multiple column families in one `RocksDB`
@@ -262,7 +256,7 @@ impl Db {
     /// # Errors
     ///
     /// Returns [`StorageError::WriteFailed`] when any column family is missing
-    /// or `RocksDB` rejects the multi-CF write batch/flush.
+    /// or `RocksDB` rejects the multi-CF write batch.
     #[tracing::instrument(skip_all)]
     pub fn put_cf_batches_pressure_bypass(
         &self,
@@ -283,26 +277,15 @@ impl Db {
             handles.push(handle);
         }
         let mut batch = WriteBatch::default();
-        for ((_cf_name, rows), handle) in batches.iter().zip(&handles) {
+        for ((_cf_name, rows), handle) in batches.into_iter().zip(&handles) {
             for (key, value) in rows {
                 batch.put_cf(handle, key, value);
             }
         }
-        self.inner
-            .write(batch)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: "<multi-cf>".to_owned(),
-                detail: source.to_string(),
-            })?;
-        for ((cf_name, _rows), handle) in batches.into_iter().zip(handles) {
-            self.inner
-                .flush_cf(&handle)
-                .map_err(|source| StorageError::WriteFailed {
-                    cf_name: cf_name.to_owned(),
-                    detail: source.to_string(),
-                })?;
-        }
-        Ok(())
+        batch::write_durable(&self.inner, batch).map_err(|source| StorageError::WriteFailed {
+            cf_name: "<multi-cf>".to_owned(),
+            detail: source.to_string(),
+        })
     }
 
     /// Reads one key from a column family.
@@ -369,21 +352,13 @@ impl Db {
         for (key, value) in puts {
             batch.put_cf(&cf, key, value);
         }
-        self.inner
-            .write(batch)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })?;
-        self.inner
-            .flush_cf(&cf)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })
+        batch::write_durable(&self.inner, batch).map_err(|source| StorageError::WriteFailed {
+            cf_name: cf_name.to_owned(),
+            detail: source.to_string(),
+        })
     }
 
-    /// Deletes key rows from one column family and flushes them immediately.
+    /// Deletes key rows from one column family in one durable write.
     ///
     /// Deletions are allowed under disk pressure because they reduce retained
     /// local state.
@@ -413,18 +388,10 @@ impl Db {
         for key in keys {
             batch.delete_cf(&cf, key);
         }
-        self.inner
-            .write(batch)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })?;
-        self.inner
-            .flush_cf(&cf)
-            .map_err(|source| StorageError::WriteFailed {
-                cf_name: cf_name.to_owned(),
-                detail: source.to_string(),
-            })
+        batch::write_durable(&self.inner, batch).map_err(|source| StorageError::WriteFailed {
+            cf_name: cf_name.to_owned(),
+            detail: source.to_string(),
+        })
     }
 
     /// Syncs the batcher WAL. `put_batch` already waits for each submitted
@@ -854,6 +821,7 @@ fn db_options() -> Options {
     options.set_compression_type(DBCompressionType::Lz4);
     options.set_max_open_files(256);
     options.set_keep_log_file_num(8);
+    options.set_max_total_wal_size(MAX_TOTAL_WAL_BYTES);
     options.set_write_buffer_size(DEFAULT_WRITE_BUFFER_BYTES);
     options.set_max_write_buffer_number(3);
     options.set_target_file_size_base(DEFAULT_WRITE_BUFFER_BYTES as u64);

@@ -11,7 +11,7 @@
 //! authoritative `state_changed` journal row (`state_from`/`state_to` +
 //! machine-readable reason code, payload tagged `origin =
 //! "agent_state_machine"`) and is published on the SSE event bus as an
-//! `agent_state_changed` event so dashboards update live.
+//! `agent_state_changed` event so subscribers update live.
 //!
 //! # Liveness (research-backed heuristics)
 //!
@@ -72,7 +72,7 @@ use super::agent_events::{record_agent_events_unobserved, unix_time_ns_now};
 /// the rebuild path applies marked rows authoritatively instead of reducing.
 pub(crate) const STATE_MACHINE_ORIGIN: &str = "agent_state_machine";
 
-/// SSE event kind for live dashboard consumption.
+/// SSE event kind for live consumption.
 pub(crate) const AGENT_STATE_EVENT_KIND: &str = "agent_state_changed";
 
 /// Silent-for-N default while `working`/`spawning` (#898 spec: 120 s).
@@ -184,9 +184,9 @@ impl AgentLifecycleState {
     }
 }
 
-/// Fleet/dashboard attention class for agent lifecycle rows. This is separate
+/// Fleet attention class for agent lifecycle rows. This is separate
 /// from lifecycle state: `dead` remains the durable terminal state, while the
-/// attention class tells dashboards whether that state is actionable now.
+/// attention class tells clients whether that state is actionable now.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AgentAttentionClass {
@@ -1230,7 +1230,7 @@ fn tracker() -> &'static Mutex<AgentStateTracker> {
 
 static EVENT_BUS: OnceLock<EventBus> = OnceLock::new();
 
-/// Installs the SSE event bus so transitions reach live dashboards. Called
+/// Installs the SSE event bus so transitions reach live subscribers. Called
 /// once during HTTP transport startup; later calls are ignored.
 pub(crate) fn install_event_bus(bus: EventBus) {
     let _already_installed = EVENT_BUS.set(bus);

@@ -233,7 +233,7 @@ pub fn search_timeline(
 }
 
 // ---------------------------------------------------------------------------
-// timeline_get (#842): raw ordered slice for the dashboard day-view / agents
+// timeline_get (#842): raw ordered slice for agents
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -285,7 +285,7 @@ pub fn required_permissions_get(_params: &TimelineGetParams) -> RequiredPermissi
 }
 
 /// Raw ordered timeline retrieval (#842): a time-range + kind/actor read with no
-/// text/app search semantics — the primitive the dashboard day-view and agents
+/// text/app search semantics — the primitive agents
 /// render from. Delegates to the proven [`search_timeline`] scan (identical
 /// paging, scan budget, and stable hex cursor) with the search-only `text`/`apps`
 /// filters disabled, so there is exactly one CF_TIMELINE scan implementation to

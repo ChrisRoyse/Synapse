@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, BufRead as _, BufReader, Write as _},
+    io::{self, BufRead as _, BufReader, BufWriter, Read as _, Seek as _, SeekFrom, Write as _},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -1396,6 +1396,18 @@ fn reconcile_jsonl_ledger(
     if sources.is_empty() {
         return Ok(0);
     }
+    if let Some(active_bytes) = well_formed_ledger_active_bytes(&sources, max_segment_bytes)? {
+        tracing::info!(
+            code = "MCP_DAEMON_LIFECYCLE_LEDGER_ALREADY_WELL_FORMED",
+            ledger = ledger_name,
+            active_path = %active.display(),
+            source_files = sources.len(),
+            active_bytes,
+            max_segment_bytes,
+            "daemon lifecycle ledger needs no startup rewrite"
+        );
+        return Ok(active_bytes);
+    }
     let parent = ledger_parent(active)?;
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let staging_dir = unique_ledger_dir(active, "rewrite")?;
@@ -1477,6 +1489,47 @@ fn reconcile_jsonl_ledger(
     Ok(active_bytes)
 }
 
+/// Returns the active segment size when the on-disk ledger already satisfies
+/// everything a rewrite would establish: contiguous segments within retention,
+/// each within the size cap and newline-terminated. `None` means rewrite.
+///
+/// `sources` is ordered oldest first, so the active segment comes last.
+fn well_formed_ledger_active_bytes(
+    sources: &[LedgerSource],
+    max_segment_bytes: u64,
+) -> anyhow::Result<Option<u64>> {
+    if sources.len() > MAX_RETAINED_LEDGER_FILES {
+        return Ok(None);
+    }
+    let mut active_bytes = 0;
+    for (index, source) in sources.iter().rev().enumerate() {
+        if source.suffix.unwrap_or(0) != index {
+            return Ok(None);
+        }
+        let mut file = File::open(&source.path)
+            .with_context(|| format!("open lifecycle ledger segment {}", source.path.display()))?;
+        let bytes = file
+            .seek(SeekFrom::End(0))
+            .with_context(|| format!("measure ledger segment {}", source.path.display()))?;
+        if bytes > max_segment_bytes {
+            return Ok(None);
+        }
+        if bytes > 0 {
+            let mut last = [0_u8; 1];
+            file.seek(SeekFrom::End(-1))
+                .and_then(|_| file.read_exact(&mut last))
+                .with_context(|| format!("read ledger segment tail {}", source.path.display()))?;
+            if last != *b"\n" {
+                return Ok(None);
+            }
+        }
+        if index == 0 {
+            active_bytes = bytes;
+        }
+    }
+    Ok(Some(active_bytes))
+}
+
 fn stage_rewritten_ledger(
     sources: &[LedgerSource],
     staging_dir: &Path,
@@ -1523,7 +1576,7 @@ struct LedgerRewriteWriter<'a> {
     max_segment_bytes: u64,
     ledger_name: &'static str,
     next_index: usize,
-    current_file: Option<File>,
+    current_file: Option<BufWriter<File>>,
     current_path: PathBuf,
     current_bytes: u64,
     current_records: u64,
@@ -1592,7 +1645,7 @@ impl<'a> LedgerRewriteWriter<'a> {
         self.next_index = self.next_index.saturating_add(1);
         let file = File::create(&path)
             .with_context(|| format!("create staged ledger {}", path.display()))?;
-        self.current_file = Some(file);
+        self.current_file = Some(BufWriter::new(file));
         self.current_path = path;
         self.current_bytes = 0;
         self.current_records = 0;
@@ -1606,7 +1659,8 @@ impl<'a> LedgerRewriteWriter<'a> {
         };
         file.flush()
             .with_context(|| format!("flush staged ledger {}", self.current_path.display()))?;
-        file.sync_data()
+        file.get_ref()
+            .sync_data()
             .with_context(|| format!("sync staged ledger {}", self.current_path.display()))?;
         self.segments.push(StagedLedgerSegment {
             path: self.current_path.clone(),

@@ -5,7 +5,7 @@
 //! physical `CF_TIMELINE`/`CF_OBSERVATIONS` source row. This tool joins those
 //! flags forward through the real derivation chain — `CF_TIMELINE` →
 //! `CF_EPISODES` → `CF_ROUTINES` → profile-authoring candidates — so an agent
-//! (or the human via the dashboard) can see exactly which episodes, mined
+//! (or the human via clients) can see exactly which episodes, mined
 //! routines, and installable/reviewable candidates were derived from flagged
 //! content, and judge whether learned state was poisoned.
 //!

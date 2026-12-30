@@ -37,7 +37,7 @@
 //!   [`super::routine_miner_job`]) that ticks on a fixed interval using the
 //!   host clock. This is what makes intent detection *live*.
 //! * the `intent_detect_tick` MCP tool — forces one tick on demand (and
-//!   accepts a replay `now_ts_ns`), the deterministic seam agents, dashboards,
+//!   accepts a replay `now_ts_ns`), the deterministic seam agents,
 //!   and manual FSV use to drive detection at a known instant.
 //!
 //! Both share a single [`SharedIntentTracker`] held in `M3State`, so the state

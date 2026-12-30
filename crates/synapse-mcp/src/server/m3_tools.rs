@@ -1352,6 +1352,7 @@ impl SynapseService {
         ))?;
         let result = match decide_approval(&db, &params, &by_session) {
             Ok(response) => {
+                super::permission_gate::signal_decision(&params.approval_id);
                 match super::escalation::ack_from_approval_item_decision(
                     &db,
                     &response.item,

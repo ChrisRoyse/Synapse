@@ -576,7 +576,7 @@ pub(super) fn resolve_spawn_local_model_api_key(
                     "api_key_env_var": row.api_key_env_var,
                     "resolver_error": error.message,
                     "resolver_data": error.data,
-                    "remediation": "store the key on this Windows account via the dashboard Add/Edit API Model form or local_model_update { name, api_key }, or set the environment variable before launching the daemon",
+                    "remediation": "store the key on this Windows account via local_model_update { name, api_key }, or set the environment variable before launching the daemon",
                     "source_of_truth": "DPAPI secret store (CF_KV local_model_secret/v1) + daemon process environment",
                 }),
             ))

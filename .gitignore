@@ -14,12 +14,6 @@ docs2/
 /target-*/
 **/*.rs.bk
 
-/dashboard/node_modules/
-/dashboard/storybook-static/
-/dashboard/test-results/
-/dashboard/playwright-report/
-/dashboard/blob-report/
-
 .idea/
 .vscode/
 !.vscode/extensions.json

@@ -61,7 +61,7 @@ const MODEL_CODEX: &str = "codex";
 pub(crate) struct SpawnTemplate {
     pub schema_version: u32,
     pub template_id: String,
-    /// Human-readable label surfaced in the dashboard template list.
+    /// Human-readable label surfaced in the template list.
     pub name: String,
     /// What this template is for — a free-text description for easy
     /// identification. May be empty.
@@ -550,30 +550,6 @@ impl SynapseService {
             ok: true,
             count: templates.len(),
             templates,
-        })
-    }
-
-    pub(crate) fn dashboard_list_agent_templates(
-        &self,
-    ) -> Result<AgentTemplateListResponse, ErrorData> {
-        self.agent_template_list_impl(AgentTemplateListParams {
-            max: MAX_LIST_TEMPLATES,
-        })
-    }
-
-    pub(crate) fn dashboard_put_agent_template(
-        &self,
-        params: AgentTemplatePutParams,
-    ) -> Result<AgentTemplatePutResponse, ErrorData> {
-        self.agent_template_put_impl(params)
-    }
-
-    pub(crate) fn dashboard_delete_agent_template(
-        &self,
-        template_id: &str,
-    ) -> Result<AgentTemplateDeleteResponse, ErrorData> {
-        self.agent_template_delete_impl(AgentTemplateDeleteParams {
-            template_id: template_id.to_owned(),
         })
     }
 

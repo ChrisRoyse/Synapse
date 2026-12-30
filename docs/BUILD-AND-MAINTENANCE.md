@@ -11,6 +11,8 @@ system disk again.
 | `rust-lld` linker | `.cargo/config.toml` | Replaces slow MSVC `link.exe` for faster Windows linking. Missing linker state fails loudly. |
 | Dev incremental compilation | `Cargo.toml [profile.dev]` | Rebuilds only changed codegen units during the edit loop. |
 | Dependency debuginfo off | `Cargo.toml [profile.dev.package."*"]` | Avoids large dependency debug artifacts while keeping workspace panic line tables. |
+| Release incremental, no LTO, `synapse-mcp` at opt-level 1 | `Cargo.toml [profile.release]` | The deploy build regenerates only changed code instead of the whole `synapse-mcp` crate. `--profile release-max` keeps the slow, maximum-runtime settings. |
+| Dependency reuse across checkouts | `scripts/synapse-setup.ps1` | A checkout at a new path copies compiled registry dependencies from the newest sibling build target. Workspace crates are always rebuilt. |
 | `jobs = 32` | user Cargo config | Uses the configured host's logical cores for local builds. |
 
 Use the fast local edit loop:

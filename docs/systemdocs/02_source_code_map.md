@@ -347,7 +347,7 @@ crates/synapse-mcp/src/bin/synapse-chrome-native-host.rs # standalone Chrome nat
 
 **`src/http/` (HTTP transport + SSE):**
 ```
-crates/synapse-mcp/src/http/mod.rs        # axum HTTP serve(), /mcp + /dashboard routes
+crates/synapse-mcp/src/http/mod.rs        # axum HTTP serve(), /mcp + /tray routes
 crates/synapse-mcp/src/http/auth.rs        # bearer-token auth, loopback gate
 crates/synapse-mcp/src/http/session.rs     # per-connection MCP session
 crates/synapse-mcp/src/http/transport.rs   # streamable-HTTP transport glue
@@ -590,9 +590,6 @@ Standalone exe (`windows_subsystem = "windows"`). `main()` → parses native-hos
 ---
 
 ## 5. Non-Rust Components
-
-### `dashboard/` — Command Center web UI
-React 19 + Vite + TypeScript SPA (`@synapse/command-center-dashboard`, private). Local-only browser dashboard for the daemon; built static assets in `dashboard/dist/` are embedded in the Rust daemon and served on loopback under `/dashboard`. Stack: Radix UI, TanStack Query/Table, Zustand, Recharts, xterm.js, Tailwind 4, Storybook 9, Playwright (visual + a11y). `bun run build` → `tsc -b && vite build`. `src/` (app.tsx, components/ui, primitives, store, stories, styles); `.storybook/`, `tests/`, `design/`. Bun/Vite/Node are build-time only — not part of runtime.
 
 ### `extensions/synapse-chrome-debugger/`
 Chrome MV3 extension "Synapse Chrome Bridge" (v0.1.1, min Chrome 125). Controls normal-profile Chrome tabs via a direct `127.0.0.1:7700` WebSocket bridge to the daemon. Permissions: `debugger`, `tabs`, `scripting`, `cookies`, `webRequest`, `webNavigation`, `alarms`, `management`; host perms `<all_urls>` + loopback. Files: `manifest.json`, `service_worker.js` (module background), `README.md`.

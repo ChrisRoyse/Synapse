@@ -114,7 +114,7 @@ impl SynapseService {
         self.health_payload_with_http_sessions_and_session(active_sessions, None)
     }
 
-    /// Non-MCP callers (HTTP `/health`, dashboard, tests) keep the full detail
+    /// Non-MCP callers (HTTP `/health`) keep the full detail
     /// so their existing readback is unchanged; only the frequently-called MCP
     /// `health` tool defaults to compact.
     pub(crate) fn health_payload_with_http_sessions_and_session(
