@@ -1,5 +1,5 @@
 const PROTOCOL_VERSION = 1;
-const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-click-v5";
+const BRIDGE_BUILD_ID = "synapse-chrome-bridge-2026-12-30-background-action-v6";
 const BRIDGE_DECLARED_BUILD_SHA256 = "e48d98445d2716d16ec7a32ee6f2b3dfe8ee7a41bfaa5205cee08256d530f93f";
 const DEBUGGER_COMMAND_TIMEOUT_MS = 5000;
 // Bounded, caller-configurable budget for Runtime.evaluate (issue #1596). The
@@ -134,6 +134,8 @@ const LOCALE_BASELINE_BY_TAB = new Map();
 const MEDIA_BASELINE_BY_TAB = new Map();
 // Tabs whose persistent debugger session keeps focus emulation on.
 const BACKGROUND_RENDER_TABS = new Set();
+// Tabs whose running command holds a debugger session (see withTabRendering).
+const RENDERING_COMMAND_TABS = new Set();
 const NETWORK_BASELINE_BY_TAB = new Map();
 const INIT_SCRIPT_DEBUGGER_SESSIONS = new Map();
 const BINDING_DEBUGGER_SESSIONS = new Map();
@@ -3072,7 +3074,7 @@ async function handleCommand(command) {
     } else if (kind === "pageEvents") {
       result = await handlePageEvents(params);
     } else if (kind === "cdpInput") {
-      result = await handleCdpInput(params);
+      result = await withTabRendering(params, handleCdpInput);
     } else if (kind === "viewportEmulation") {
       result = await handleViewportEmulation(params);
     } else if (kind === "deviceEmulation") {
@@ -3093,7 +3095,7 @@ async function handleCommand(command) {
     } else if (kind === "typeActiveElement") {
       result = await handleTypeActiveElement(params);
     } else if (kind === "setFieldValue") {
-      result = await handleSetFieldValue(params);
+      result = await withTabRendering(params, handleSetFieldValue);
     } else if (kind === "evaluateScript") {
       result = await handleEvaluateScript(params);
     } else if (kind === "initScript") {
@@ -3123,7 +3125,7 @@ async function handleCommand(command) {
     } else if (kind === "activateTab") {
       result = await handleActivateTab(params);
     } else if (kind === "domAction") {
-      result = await handleDomAction(params);
+      result = await withTabRendering(params, handleDomAction);
     } else if (kind === "coordinateClick") {
       result = await handleCoordinateClick(params);
     } else if (kind === "reloadSelf") {
@@ -12635,6 +12637,32 @@ async function renderHiddenTabForInput(debuggee, tabId) {
   return stop;
 }
 
+// Runs a whole page action with a hidden tab rendering, from finding the element to
+// the readback. A hidden page draws no frames and slows its timers to one a second:
+// a hover or press transition then never ends, so the element never counts as
+// stable, and every check takes a second.
+async function withTabRendering(params, run) {
+  const tabId = tabIdFromTargetId(String(params?.targetIdHint || "").trim());
+  if (!Number.isInteger(tabId) || !chrome.debugger?.attach || BACKGROUND_RENDER_TABS.has(tabId) ||
+      (await pageVisibilityState(tabId)) !== "hidden") {
+    return await run(params);
+  }
+  const { debuggee, shouldDetach } = await attachDebuggerForCommand(tabId);
+  if (shouldDetach) RENDERING_COMMAND_TABS.add(tabId);
+  let stopRendering = null;
+  try {
+    stopRendering = await renderHiddenTabForInput(debuggee, tabId);
+    return await run(params);
+  } finally {
+    if (shouldDetach) {
+      RENDERING_COMMAND_TABS.delete(tabId);
+      await detachQuietly(debuggee, "page action");
+    } else if (stopRendering) {
+      await stopRendering();
+    }
+  }
+}
+
 async function dispatchCdpInput(tabId, action, point, options = {}) {
   const debuggee = { tabId };
   const protocolVersion = "1.3";
@@ -12664,20 +12692,16 @@ async function dispatchCdpInput(tabId, action, point, options = {}) {
       const button = String(options.button || "left");
       const modifiers = cdpModifierBitmask(options.modifiers);
       const dispatched = [];
-      // Move first so :hover/pointer state matches a real click. Its answer is not
-      // awaited before the press: a move waits for the page's next frame, which takes
-      // up to a second in a background tab, while a press delivers both at once.
-      let moved = sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+      // Move first so :hover/pointer state matches a real click.
+      await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
         type: "mouseMoved", x: point.x, y: point.y, button: "none", modifiers, pointerType: "mouse"
       });
       dispatched.push("mouseMoved");
       const pairs = action === "dblclick" ? 2 : 1;
       for (let clickCount = 1; clickCount <= pairs; clickCount += 1) {
-        const pressed = sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+        await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
           type: "mousePressed", x: point.x, y: point.y, button, buttons: 1, clickCount, modifiers, pointerType: "mouse"
         });
-        await Promise.all([moved, pressed]);
-        moved = null;
         await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
           type: "mouseReleased", x: point.x, y: point.y, button, buttons: 0, clickCount, modifiers, pointerType: "mouse"
         });
@@ -13072,7 +13096,7 @@ async function recordUnresolvedDebuggerCommandTimeout(
 
 async function attachDebuggerForCommand(tabId, protocolVersion = "1.3") {
   const debuggee = { tabId };
-  if (persistentDebuggerSessionIsAttached(tabId)) {
+  if (RENDERING_COMMAND_TABS.has(tabId) || persistentDebuggerSessionIsAttached(tabId)) {
     return { debuggee, shouldDetach: false, persistent: true, protocolVersion };
   }
   if (DURABLE_OWNER_LEDGER.debuggerTabs.includes(tabId)) {
