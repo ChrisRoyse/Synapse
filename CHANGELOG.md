@@ -29,6 +29,8 @@
   which could submit or pay twice. The reply now says it was sent but not confirmed.
 - Clicking a control in a background program on Windows no longer takes the user's focus.
   UI Automation used to focus the control first, for up to 0.7 s (#2299).
+- A running reflex no longer keeps a CPU core busy at real-time priority, above mouse and
+  keyboard input. Its tick is about 1.5 ms instead of 1 ms.
 - `act` verb `scroll` scrolls the given element, or the agent's own window or tab. It
   used to ignore `element_id`, treat 120 as 120 notches and turn the user's real mouse
   wheel. 120 is one notch and positive is down.

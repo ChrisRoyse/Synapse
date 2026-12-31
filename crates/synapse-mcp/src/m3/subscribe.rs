@@ -44,7 +44,7 @@ pub struct SubscribeParams {
     #[schemars(default = "default_snapshot_first")]
     pub snapshot_first: bool,
     #[serde(default = "default_buffer_size")]
-    #[schemars(default = "default_buffer_size")]
+    #[schemars(default = "default_buffer_size", range(min = 4096, max = 4096))]
     pub buffer_size: u32,
     /// Read this subscription's new events instead of opening another one.
     #[serde(default)]
