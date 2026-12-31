@@ -17,7 +17,7 @@ pub enum RetentionTtl {
 }
 
 /// PRD §4/§6 storage retention defaults.
-pub const DEFAULTS: [RetentionDefault; 17] = [
+pub const DEFAULTS: [RetentionDefault; 18] = [
     RetentionDefault {
         cf: "CF_EVENTS",
         ttl: RetentionTtl::Hours(24),
@@ -69,6 +69,14 @@ pub const DEFAULTS: [RetentionDefault; 17] = [
     RetentionDefault {
         cf: "CF_ACTION_LOG",
         ttl: RetentionTtl::Hours(24),
+        soft_cap_mb: 200,
+        hard_cap_mb: 500,
+    },
+    // Links outlive the rows they cover, so a row that aged out is never
+    // mistaken for one that was removed.
+    RetentionDefault {
+        cf: "CF_ACTION_CHAIN",
+        ttl: RetentionTtl::Days(7),
         soft_cap_mb: 200,
         hard_cap_mb: 500,
     },

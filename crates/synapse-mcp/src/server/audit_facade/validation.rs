@@ -16,6 +16,7 @@ pub(super) fn validate_audit_params(params: &AuditParams) -> Result<AuditOperati
         operation.as_str(),
         &[
             ("command_query", params.command_query.is_some()),
+            ("verify_log", params.verify_log.is_some()),
             ("lifecycle_events", params.lifecycle_events.is_some()),
             ("lifecycle_exits", params.lifecycle_exits.is_some()),
             (

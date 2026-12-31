@@ -21,18 +21,12 @@ const FS_WATCH_ENABLED_ENV: &str = "SYNAPSE_TIMELINE_FILE_ACTIVITY";
 const FS_WATCH_ROOT_ENV: &str = "SYNAPSE_FS_WATCH_ROOT";
 const FS_WATCH_ROOTS_ENV: &str = "SYNAPSE_FS_WATCH_ROOTS";
 const MAX_FS_RECENT_EVENTS: usize = 32;
-#[cfg(windows)]
 const CHROMIUM_RENDERER_UIA_SUPPLEMENT_MAX_NODES: usize = 160;
-#[cfg(windows)]
 const A11Y_TARGET_WINDOW_MINIMIZED_UIA_UNAVAILABLE: &str =
     synapse_core::error_codes::A11Y_TARGET_WINDOW_MINIMIZED_UIA_UNAVAILABLE;
-#[cfg(windows)]
 const A11Y_UIA_WORKER_TIMEOUT: &str = synapse_core::error_codes::A11Y_UIA_WORKER_TIMEOUT;
-#[cfg(windows)]
 const A11Y_TARGET_WINDOW_NO_UIA_CONTENT: &str = "A11Y_TARGET_WINDOW_NO_UIA_CONTENT";
-#[cfg(windows)]
 const A11Y_TARGET_WINDOW_SNAPSHOT_FAILED: &str = "A11Y_TARGET_WINDOW_SNAPSHOT_FAILED";
-#[cfg(windows)]
 const MINIMIZED_WINDOW_CAPTURE_PROBE_TIMEOUT_MS: u64 = 250;
 
 pub fn synthetic_notepad_input() -> ObservationInput {
@@ -469,272 +463,6 @@ fn node(sequence: u32, depth: u32, name: &str, role: &str, focused: bool) -> Acc
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-pub fn platform_input(_depth: u32, mode: PerceptionMode) -> Result<ObservationInput, ErrorData> {
-    linux_x11::platform_input(mode)
-}
-
-#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
-pub fn platform_input(_depth: u32, _mode: PerceptionMode) -> Result<ObservationInput, ErrorData> {
-    Err(crate::m1::mcp_error(
-        synapse_core::error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
-        "UIA foreground window lookup requires Windows",
-    ))
-}
-
-#[cfg(not(windows))]
-pub fn window_input_from_hwnd(
-    _hwnd: i64,
-    _depth: u32,
-    _mode: PerceptionMode,
-) -> Result<ObservationInput, ErrorData> {
-    Err(crate::m1::mcp_error(
-        synapse_core::error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
-        "find window_hwnd targeting requires Windows UI Automation",
-    ))
-}
-
-#[cfg(not(windows))]
-pub fn element_input_from_id(
-    _element_id: &synapse_core::ElementId,
-    _depth: u32,
-    _mode: PerceptionMode,
-) -> Result<ObservationInput, ErrorData> {
-    Err(crate::m1::mcp_error(
-        synapse_core::error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
-        "observe subtree_root targeting requires Windows UI Automation",
-    ))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-mod linux_x11 {
-    use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
-
-    use chrono::Utc;
-    use rmcp::ErrorData;
-    use synapse_core::{
-        AccessibleNode, DetectedEntity, ForegroundContext, PerceptionMode, Rect, SensorStatus,
-        element_id, entity_id, error_codes,
-    };
-    use synapse_perception::ObservationInput;
-    use x11rb::{
-        connection::Connection,
-        protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window},
-        rust_connection::RustConnection,
-    };
-
-    use crate::m1::mcp_error;
-
-    pub fn platform_input(mode: PerceptionMode) -> Result<ObservationInput, ErrorData> {
-        let started = Instant::now();
-        let (conn, screen_num) = RustConnection::connect(None)
-            .map_err(|err| unavailable(format!("X11 connect failed: {err}")))?;
-        let screen =
-            conn.setup().roots.get(screen_num).ok_or_else(|| {
-                unavailable(format!("X11 screen index {screen_num} was not found"))
-            })?;
-        let root_bounds = Rect {
-            x: 0,
-            y: 0,
-            w: i32::from(screen.width_in_pixels),
-            h: i32::from(screen.height_in_pixels),
-        };
-        let active = active_window(&conn, screen.root);
-        let window = active.unwrap_or(screen.root);
-        let bounds = window_bounds(&conn, window).unwrap_or(root_bounds);
-        let pid = window_pid(&conn, window).unwrap_or_default();
-        let title = window_title(&conn, window)
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| {
-                if active.is_some() {
-                    format!("X11 window 0x{window:x}")
-                } else {
-                    format!(
-                        "X11 display {}",
-                        std::env::var("DISPLAY").unwrap_or_default()
-                    )
-                }
-            });
-        let (process_name, process_path) = process_metadata(pid);
-        let foreground = ForegroundContext {
-            hwnd: i64::from(window),
-            pid,
-            process_name,
-            process_path,
-            window_title: title,
-            window_bounds: bounds,
-            monitor_index: u32::try_from(screen_num).unwrap_or(u32::MAX),
-            dpi_scale: 1.0,
-            profile_id: None,
-            steam_appid: None,
-            is_fullscreen: bounds.x <= root_bounds.x
-                && bounds.y <= root_bounds.y
-                && bounds.w >= root_bounds.w
-                && bounds.h >= root_bounds.h,
-            is_dwm_composed: false,
-        };
-        let mut input = ObservationInput::new(foreground.clone());
-        input.elements = vec![window_node(&foreground)];
-        input.focused = None;
-        input.entities = cursor_entity().into_iter().collect();
-        input.a11y_status = SensorStatus::DegradedSensorFailed {
-            reason_code: "LINUX_X11_WINDOW_METADATA_ONLY".to_owned(),
-        };
-        input.capture_status = SensorStatus::Healthy;
-        input.detection_status = SensorStatus::Disabled;
-        input.audio_status = SensorStatus::Disabled;
-        input.mode_override = Some(mode);
-        input.sensor_latency_ms = BTreeMap::from([(
-            "x11_window_metadata".to_owned(),
-            started.elapsed().as_secs_f32() * 1000.0,
-        )]);
-        Ok(input)
-    }
-
-    fn active_window(conn: &RustConnection, root: Window) -> Option<Window> {
-        let atom = intern_atom(conn, b"_NET_ACTIVE_WINDOW").ok()?;
-        let reply = conn
-            .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
-            .ok()?
-            .reply()
-            .ok()?;
-        let window = reply.value32()?.next()?;
-        if window == 0 || window_bounds(conn, window).is_none() {
-            None
-        } else {
-            Some(window)
-        }
-    }
-
-    fn window_bounds(conn: &RustConnection, window: Window) -> Option<Rect> {
-        let geometry = conn.get_geometry(window).ok()?.reply().ok()?;
-        Some(Rect {
-            x: i32::from(geometry.x),
-            y: i32::from(geometry.y),
-            w: i32::from(geometry.width),
-            h: i32::from(geometry.height),
-        })
-    }
-
-    fn window_title(conn: &RustConnection, window: Window) -> Option<String> {
-        let utf8 = intern_atom(conn, b"UTF8_STRING").ok()?;
-        let net_wm_name = intern_atom(conn, b"_NET_WM_NAME").ok()?;
-        read_string_property(conn, window, net_wm_name, utf8).or_else(|| {
-            read_string_property(
-                conn,
-                window,
-                AtomEnum::WM_NAME.into(),
-                AtomEnum::STRING.into(),
-            )
-        })
-    }
-
-    fn window_pid(conn: &RustConnection, window: Window) -> Option<u32> {
-        let atom = intern_atom(conn, b"_NET_WM_PID").ok()?;
-        let reply = conn
-            .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
-            .ok()?
-            .reply()
-            .ok()?;
-        reply.value32()?.next()
-    }
-
-    fn read_string_property(
-        conn: &RustConnection,
-        window: Window,
-        property: Atom,
-        property_type: Atom,
-    ) -> Option<String> {
-        let reply = conn
-            .get_property(false, window, property, property_type, 0, 4096)
-            .ok()?
-            .reply()
-            .ok()?;
-        let bytes = trim_nul(reply.value);
-        if bytes.is_empty() {
-            return None;
-        }
-        String::from_utf8(bytes).ok()
-    }
-
-    fn intern_atom(conn: &RustConnection, name: &[u8]) -> Result<Atom, ErrorData> {
-        conn.intern_atom(false, name)
-            .map_err(|err| unavailable(format!("X11 intern_atom failed: {err}")))?
-            .reply()
-            .map(|reply| reply.atom)
-            .map_err(|err| unavailable(format!("X11 intern_atom reply failed: {err}")))
-    }
-
-    fn trim_nul(mut bytes: Vec<u8>) -> Vec<u8> {
-        while bytes.last() == Some(&0) {
-            bytes.pop();
-        }
-        bytes
-    }
-
-    fn window_node(foreground: &ForegroundContext) -> AccessibleNode {
-        AccessibleNode {
-            element_id: element_id(foreground.hwnd, "0000000000000000"),
-            parent: None,
-            name: foreground.window_title.clone(),
-            role: "Window".to_owned(),
-            automation_id: None,
-            value: None,
-            bbox: foreground.window_bounds,
-            enabled: true,
-            focused: false,
-            patterns: Vec::new(),
-            children_count: 0,
-            depth: 0,
-        }
-    }
-
-    fn cursor_entity() -> Option<DetectedEntity> {
-        let point = synapse_action::backend::software::cursor_position().ok()?;
-        let at = Utc::now();
-        Some(DetectedEntity {
-            entity_id: entity_id(0),
-            track_id: 0,
-            class_label: "cursor".to_owned(),
-            bbox: Rect {
-                x: point.x,
-                y: point.y,
-                w: 1,
-                h: 1,
-            },
-            confidence: 1.0,
-            first_seen_at: at,
-            last_seen_at: at,
-            velocity_px_per_s: None,
-        })
-    }
-
-    fn process_metadata(pid: u32) -> (String, String) {
-        if pid == 0 {
-            return (
-                "x11".to_owned(),
-                std::env::var("DISPLAY").unwrap_or_default(),
-            );
-        }
-        let comm_path = PathBuf::from(format!("/proc/{pid}/comm"));
-        let name = fs::read_to_string(comm_path)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| format!("pid:{pid}"));
-        let process_path = fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        (name, process_path)
-    }
-
-    fn unavailable(detail: String) -> ErrorData {
-        mcp_error(error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE, detail)
-    }
-}
-
-#[cfg(windows)]
 pub fn platform_input(depth: u32, mode: PerceptionMode) -> Result<ObservationInput, ErrorData> {
     let foreground = synapse_a11y::current_foreground_context().map_err(|err| a11y_error(&err))?;
     let hwnd = foreground.hwnd;
@@ -755,7 +483,6 @@ pub fn platform_input(depth: u32, mode: PerceptionMode) -> Result<ObservationInp
     Ok(input)
 }
 
-#[cfg(windows)]
 pub fn window_input_from_hwnd(
     hwnd: i64,
     depth: u32,
@@ -838,7 +565,6 @@ pub fn window_input_from_hwnd(
     Ok(input)
 }
 
-#[cfg(windows)]
 pub fn element_input_from_id(
     element_id: &synapse_core::ElementId,
     depth: u32,
@@ -862,7 +588,6 @@ pub fn element_input_from_id(
     Ok(input)
 }
 
-#[cfg(windows)]
 fn degraded_window_input(
     foreground: ForegroundContext,
     mode: PerceptionMode,
@@ -886,7 +611,6 @@ fn degraded_window_input(
     input
 }
 
-#[cfg(windows)]
 fn populate_minimized_window_capture_probe(hwnd: i64, input: &mut ObservationInput) {
     let started = Instant::now();
     let region = match synapse_capture::window_capture_region(hwnd) {
@@ -938,7 +662,6 @@ fn populate_minimized_window_capture_probe(hwnd: i64, input: &mut ObservationInp
     }
 }
 
-#[cfg(windows)]
 fn mark_sparse_minimized_target_a11y(input: &mut ObservationInput) {
     let has_accessible_content = input
         .elements
@@ -959,7 +682,6 @@ fn mark_sparse_minimized_target_a11y(input: &mut ObservationInput) {
     };
 }
 
-#[cfg(windows)]
 fn mark_sparse_target_a11y(input: &mut ObservationInput) {
     let has_accessible_content = input
         .elements
@@ -980,7 +702,6 @@ fn mark_sparse_target_a11y(input: &mut ObservationInput) {
     };
 }
 
-#[cfg(windows)]
 fn is_standard_window_chrome_node(node: &AccessibleNode) -> bool {
     match node.role.to_ascii_lowercase().as_str() {
         "title bar" | "menu bar" => true,
@@ -990,14 +711,12 @@ fn is_standard_window_chrome_node(node: &AccessibleNode) -> bool {
     }
 }
 
-#[cfg(windows)]
 fn is_standard_window_button(name: &str) -> bool {
     ["Minimize", "Maximize", "Restore", "Close", "Help"]
         .iter()
         .any(|standard| name.eq_ignore_ascii_case(standard))
 }
 
-#[cfg(windows)]
 fn window_metadata_node(foreground: &ForegroundContext) -> AccessibleNode {
     AccessibleNode {
         element_id: element_id(foreground.hwnd, "0000000000000000"),
@@ -1015,7 +734,6 @@ fn window_metadata_node(foreground: &ForegroundContext) -> AccessibleNode {
     }
 }
 
-#[cfg(windows)]
 fn validate_live_target_hwnd(hwnd: i64) -> Result<(), ErrorData> {
     synapse_capture::validate_hwnd(hwnd).map_err(|error| {
         crate::m1::mcp_error(
@@ -1025,21 +743,18 @@ fn validate_live_target_hwnd(hwnd: i64) -> Result<(), ErrorData> {
     })
 }
 
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FocusSupplementScope {
     GlobalForeground,
     TargetWindow(i64),
 }
 
-#[cfg(windows)]
 impl FocusSupplementScope {
     const fn fallback_to_root(self) -> bool {
         matches!(self, Self::GlobalForeground)
     }
 }
 
-#[cfg(windows)]
 fn input_from_tree_and_foreground(
     mut tree: synapse_core::AccessibleSubtree,
     foreground: ForegroundContext,
@@ -1067,7 +782,6 @@ fn input_from_tree_and_foreground(
     Ok(input)
 }
 
-#[cfg(windows)]
 fn focused_from_nodes(
     nodes: &[AccessibleNode],
     focus_scope: FocusSupplementScope,
@@ -1084,7 +798,6 @@ fn focused_from_nodes(
         .map(focused_from_node)
 }
 
-#[cfg(windows)]
 pub fn hidden_desktop_input_from_worker_snapshot(
     mut tree: synapse_core::AccessibleSubtree,
     foreground: ForegroundContext,
@@ -1109,22 +822,6 @@ pub fn hidden_desktop_input_from_worker_snapshot(
     input
 }
 
-#[cfg(not(windows))]
-pub fn hidden_desktop_input_from_worker_snapshot(
-    _tree: synapse_core::AccessibleSubtree,
-    foreground: ForegroundContext,
-    mode: PerceptionMode,
-) -> ObservationInput {
-    let mut input = ObservationInput::new(foreground);
-    input.a11y_status = SensorStatus::Unavailable;
-    input.capture_status = SensorStatus::Unavailable;
-    if mode != PerceptionMode::Auto {
-        input.mode_override = Some(mode);
-    }
-    input
-}
-
-#[cfg(windows)]
 fn supplement_focused_element(input: &mut ObservationInput, focus_scope: FocusSupplementScope) {
     match focus_scope {
         FocusSupplementScope::GlobalForeground => supplement_global_focused_element(input),
@@ -1132,7 +829,6 @@ fn supplement_focused_element(input: &mut ObservationInput, focus_scope: FocusSu
     }
 }
 
-#[cfg(windows)]
 fn supplement_global_focused_element(input: &mut ObservationInput) {
     let Ok(mut focused_node) = synapse_a11y::focused_element_node() else {
         return;
@@ -1147,7 +843,6 @@ fn supplement_global_focused_element(input: &mut ObservationInput) {
     set_focused_node(input, focused_node);
 }
 
-#[cfg(windows)]
 fn supplement_target_focused_element(input: &mut ObservationInput, hwnd: i64) {
     match synapse_a11y::focused_element_node_in_window(hwnd) {
         Ok(Some(mut focused_node)) => {
@@ -1170,7 +865,6 @@ fn supplement_target_focused_element(input: &mut ObservationInput, hwnd: i64) {
     }
 }
 
-#[cfg(windows)]
 fn set_focused_node(input: &mut ObservationInput, focused_node: AccessibleNode) {
     input.focused = Some(focused_from_node(&focused_node));
     if !input
@@ -1182,7 +876,6 @@ fn set_focused_node(input: &mut ObservationInput, focused_node: AccessibleNode) 
     }
 }
 
-#[cfg(windows)]
 fn supplement_chromium_renderer_accessibility(input: &mut ObservationInput, snapshot_depth: u32) {
     use std::collections::HashSet;
 
@@ -1248,7 +941,6 @@ fn supplement_chromium_renderer_accessibility(input: &mut ObservationInput, snap
 /// the port is reachable the async observe/find handler later attaches CDP and
 /// upgrades `web_path` to `cdp`; until DOM nodes are actually produced the path
 /// stays `uia_only` to avoid claiming fidelity Synapse did not deliver.
-#[cfg(windows)]
 fn populate_cdp_diagnostics(input: &mut ObservationInput) {
     use synapse_core::{CdpStatus, WebPerceptionPath};
 
@@ -1286,7 +978,6 @@ fn populate_cdp_diagnostics(input: &mut ObservationInput) {
     input.cdp = Some(diagnostics);
 }
 
-#[cfg(windows)]
 fn populate_window_capture_baseline(input: &mut ObservationInput) {
     let started = Instant::now();
     let Some(probe_region) = one_pixel_region(input.foreground.window_bounds) else {
@@ -1319,7 +1010,6 @@ fn populate_window_capture_baseline(input: &mut ObservationInput) {
     }
 }
 
-#[cfg(windows)]
 fn populate_luanti_visible_baseline(input: &mut ObservationInput) {
     let Some(crosshair_region) = centered_region(input.foreground.window_bounds, 48, 48) else {
         return;
@@ -1364,7 +1054,6 @@ fn populate_luanti_visible_baseline(input: &mut ObservationInput) {
     }
 }
 
-#[cfg(windows)]
 fn contrast_reading(name: &str, region: Rect) -> Option<HudReading> {
     let captured = synapse_capture::screen_region_to_bgra_bitmap(region).ok()?;
     let score = bgra_contrast_score(&captured.bytes);
@@ -1379,7 +1068,6 @@ fn contrast_reading(name: &str, region: Rect) -> Option<HudReading> {
     })
 }
 
-#[cfg(windows)]
 fn bgra_contrast_score(bytes: &[u8]) -> f32 {
     let mut count = 0.0_f32;
     let mut sum = 0.0_f32;
@@ -1401,7 +1089,6 @@ fn bgra_contrast_score(bytes: &[u8]) -> f32 {
     (variance.sqrt() / 128.0).clamp(0.0, 1.0)
 }
 
-#[cfg(windows)]
 fn one_pixel_region(bounds: Rect) -> Option<Rect> {
     (bounds.w > 0 && bounds.h > 0).then_some(Rect {
         x: bounds.x,
@@ -1411,7 +1098,6 @@ fn one_pixel_region(bounds: Rect) -> Option<Rect> {
     })
 }
 
-#[cfg(windows)]
 const fn centered_region(bounds: Rect, w: i32, h: i32) -> Option<Rect> {
     if bounds.w < w || bounds.h < h || w <= 0 || h <= 0 {
         return None;
@@ -1424,7 +1110,6 @@ const fn centered_region(bounds: Rect, w: i32, h: i32) -> Option<Rect> {
     })
 }
 
-#[cfg(windows)]
 fn hotbar_region(bounds: Rect) -> Option<Rect> {
     if bounds.w <= 0 || bounds.h <= 0 {
         return None;
@@ -1434,7 +1119,6 @@ fn hotbar_region(bounds: Rect) -> Option<Rect> {
     centered_bottom_region(bounds, w, h, 28)
 }
 
-#[cfg(windows)]
 fn centered_bottom_region(bounds: Rect, w: i32, h: i32, y_offset: i32) -> Option<Rect> {
     if bounds.w < w || bounds.h < h || w <= 0 || h <= 0 {
         return None;
@@ -1447,13 +1131,11 @@ fn centered_bottom_region(bounds: Rect, w: i32, h: i32, y_offset: i32) -> Option
     })
 }
 
-#[cfg(windows)]
 fn is_luanti_foreground(foreground: &ForegroundContext) -> bool {
     foreground.process_name.eq_ignore_ascii_case("luanti.exe")
         && foreground.window_title.starts_with("Luanti ")
 }
 
-#[cfg(windows)]
 fn a11y_error(err: &synapse_a11y::A11yError) -> ErrorData {
     match err {
         synapse_a11y::A11yError::NoForeground { .. }
@@ -1468,7 +1150,6 @@ fn a11y_error(err: &synapse_a11y::A11yError) -> ErrorData {
     }
 }
 
-#[cfg(windows)]
 fn uia_worker_timeout_error(
     foreground: &ForegroundContext,
     phase: &'static str,
@@ -1488,7 +1169,6 @@ fn uia_worker_timeout_error(
     )
 }
 
-#[cfg(windows)]
 fn focused_from_node(node: &AccessibleNode) -> FocusedElement {
     FocusedElement {
         element_id: node.element_id.clone(),
@@ -1503,7 +1183,6 @@ fn focused_from_node(node: &AccessibleNode) -> FocusedElement {
     }
 }
 
-#[cfg(windows)]
 fn windows_foreground_context(hwnd: i64) -> Result<ForegroundContext, ErrorData> {
     synapse_a11y::foreground_context(hwnd).map_err(|err| a11y_error(&err))
 }

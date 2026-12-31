@@ -1,7 +1,7 @@
 //! Delivery-boundary invariant for OS-level input (OS-input safety).
 //!
-//! Windows delivers `SendInput`, Enigo key events and `SetPhysicalCursorPos`
-//! to whatever window is foreground at the instant of delivery, not to the
+//! Windows delivers `SendInput`, Enigo key events and `SetPhysicalCursorPos`, and
+//! Linux (X11) delivers Enigo key and pointer events, to whatever window is foreground at the instant of delivery, not to the
 //! window an agent had in mind. Each batch is therefore checked immediately
 //! before delivery:
 //!
@@ -25,16 +25,11 @@
 use std::cell::RefCell;
 
 use synapse_core::error_codes;
-use windows::Win32::{
-    Foundation::POINT,
-    UI::{
-        Input::KeyboardAndMouse::{
-            INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE,
-            MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MOVE,
-            MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-        },
-        WindowsAndMessaging::GetCursorPos,
-    },
+#[cfg(windows)]
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
 };
 
 use crate::{ActionError, InputDeliveryTarget};
@@ -125,6 +120,7 @@ pub(super) fn ensure_pointer(kind: PointerDelivery, detail: &str) -> Result<(), 
 
 /// Classifies a raw `SendInput` batch and runs the matching check. Batches
 /// made only of key-up / button-up / no-op records are releases and pass.
+#[cfg(windows)]
 pub(super) fn ensure_send_input_batch(inputs: &[INPUT], detail: &str) -> Result<(), ActionError> {
     let mut keyboard_press = false;
     let mut pointer_press = false;
@@ -197,16 +193,12 @@ fn ensure_cursor_over_target(
     target: &InputDeliveryTarget,
     detail: &str,
 ) -> Result<(), ActionError> {
-    let mut point = POINT { x: 0, y: 0 };
-    // SAFETY: `point` is a valid out pointer for the duration of the call.
-    if let Err(error) = unsafe { GetCursorPos(&raw mut point) } {
-        return Err(ActionError::ForegroundLost {
-            detail: format!(
-                "code={} {detail}: cursor position could not be read before pointer press: {error}",
-                error_codes::ACTION_FOREGROUND_LOST
-            ),
-        });
-    }
+    let point = super::cursor_position().map_err(|error| ActionError::ForegroundLost {
+        detail: format!(
+            "code={} {detail}: cursor position could not be read before pointer press: {error}",
+            error_codes::ACTION_FOREGROUND_LOST
+        ),
+    })?;
     let under = synapse_a11y::window_root_identity_at_point(point.x, point.y).map_err(|error| {
         ActionError::ForegroundLost {
             detail: format!(
@@ -316,7 +308,7 @@ fn ensure_human_not_in_protected_foreground(detail: &str) -> Result<(), ActionEr
     let state = synapse_a11y::human_notification_state().map_err(|error| {
         ActionError::HumanFullscreenForeground {
             detail: format!(
-                "code={} {detail}: SHQueryUserNotificationState could not be read before untargeted pointer input; refusing (fail closed): {error}",
+                "code={} {detail}: whether the human is in a fullscreen app could not be read before untargeted pointer input; refusing (fail closed): {error}",
                 error_codes::ACTION_HUMAN_FULLSCREEN_FOREGROUND
             ),
         }

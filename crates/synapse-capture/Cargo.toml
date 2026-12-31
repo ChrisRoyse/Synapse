@@ -18,6 +18,9 @@ tracing.workspace = true
 windows.workspace = true
 windows-capture.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { workspace = true, features = ["composite"] }
+
 [lints.rust]
 unsafe_code = "allow"
 unused = { level = "warn", priority = -1 }

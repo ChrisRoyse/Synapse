@@ -130,7 +130,7 @@ The storage sentinel key is `__schema_version` (`SCHEMA_VERSION_KEY = b"__schema
 
 ## 3. Column Families (logical tables)
 
-`cf::ALL_COLUMN_FAMILIES` (`crates/synapse-storage/src/cf.rs`) is a 17-entry array. RocksDB's implicit `default` CF additionally holds the `__schema_version` sentinel. All Synapse value payloads are JSON (see §4).
+`cf::ALL_COLUMN_FAMILIES` (`crates/synapse-storage/src/cf.rs`) is an 18-entry array. RocksDB's implicit `default` CF additionally holds the `__schema_version` sentinel. All Synapse value payloads are JSON (see §4).
 
 | CF name | Stores | Key format | Value | Notes |
 |---|---|---|---|---|
@@ -143,6 +143,7 @@ The storage sentinel key is `__schema_version` (`SCHEMA_VERSION_KEY = b"__schema
 | `CF_OCR_CACHE` | OCR memoization for stable regions | not determined from source | JSON | TTL 1 h |
 | `CF_TELEMETRY` | Local metric ring buffer | not determined from source | JSON | TTL 6 h |
 | `CF_ACTION_LOG` | Emitted action log | not determined from source | JSON | TTL 24 h |
+| `CF_ACTION_CHAIN` | One link per `CF_ACTION_LOG` write or deletion: the row's SHA-256 and the previous link's hash, written in the same batch (`chain.rs`) | `seq (8 BE)` | JSON | TTL 7 d |
 | `CF_PROCESS_HISTORY` | Process start/exit history | not determined from source | JSON | TTL 6 h |
 | `CF_KV` | Generic bounded key-value extension | not determined from source | JSON | no TTL |
 | `CF_TIMELINE` | Operator activity timeline (`TimelineRecord`) | `ts_ns (8 BE) ‖ seq (4 BE)` (12 B) | JSON | §6.1; TTL 90 d |

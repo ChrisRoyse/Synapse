@@ -256,6 +256,12 @@ impl ReflexRuntime {
         self.storage_put_rows(cf::CF_ACTION_LOG, rows)
     }
 
+    /// The database itself, for long reads that must not hold the runtime lock.
+    #[must_use]
+    pub fn storage_handle(&self) -> std::sync::Arc<synapse_storage::Db> {
+        std::sync::Arc::clone(&self.db)
+    }
+
     /// Writes process start/exit history rows and flushes them immediately.
     ///
     /// # Errors

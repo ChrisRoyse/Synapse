@@ -79,6 +79,7 @@ const SHELL_RESERVED_ENV_KEYS: [&str; 3] = [
     SHELL_WORKING_DIR_ENV,
 ];
 const ALLOW_PATTERN_SIZE_LIMIT_BYTES: usize = 256 * 1024;
+#[cfg(windows)]
 const PROCESS_BASE_ENV_KEYS: [&str; 20] = [
     "PATH",
     "PATHEXT",
@@ -7849,13 +7850,7 @@ fn is_default_chrome_user_data_dir(path: &str) -> bool {
 }
 
 fn default_chrome_user_data_dir() -> Option<std::path::PathBuf> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
-    Some(
-        std::path::PathBuf::from(local_app_data)
-            .join("Google")
-            .join("Chrome")
-            .join("User Data"),
-    )
+    synapse_core::host_dirs::chrome_user_data()
 }
 
 fn normalize_path_for_policy(path: &str) -> String {
@@ -7948,7 +7943,10 @@ fn spawn_launch_child(
                 .stderr(Stdio::null());
         }
 
-        let child = command.spawn().map_err(|error| {
+        let front = synapse_a11y::foreground_root_identity()
+            .ok()
+            .map(|window| window.root_hwnd);
+        let mut child = command.spawn().map_err(|error| {
             launch_tool_error(
                 error_codes::ACTION_TARGET_INVALID,
                 format!("act_launch failed to spawn target: {error}"),
@@ -7961,10 +7959,65 @@ fn spawn_launch_child(
                 }),
             )
         })?;
+        let pid = child.id();
+        std::thread::spawn(move || {
+            keep_front_window(front, pid);
+            // Without this the ended process would stay in the process list.
+            if let Err(error) = child.wait() {
+                tracing::warn!(pid, %error, "could not collect a launched process");
+            }
+        });
         Ok(SpawnedLaunchChild {
-            pid: child.id(),
+            pid,
             desktop_lease: None,
         })
+    }
+}
+
+/// Linux window managers give a new program the keyboard. If the program just started
+/// takes it, hand it back, once, to the window the user was in.
+#[cfg(not(windows))]
+fn keep_front_window(front: Option<i64>, launched_pid: u32) {
+    let Some(front) = front else { return };
+    let parent = |pid: u32| -> Option<u32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()
+    };
+    for _ in 0..500 {
+        std::thread::sleep(Duration::from_millis(20));
+        let Ok(now) = synapse_a11y::foreground_root_identity() else {
+            continue;
+        };
+        let launched = std::iter::successors(Some(now.pid), |pid| parent(*pid))
+            .take(16)
+            .any(|pid| pid == launched_pid);
+        if now.root_hwnd == front || !launched {
+            continue;
+        }
+        let intent = synapse_a11y::ForegroundActivationIntent::LeaseContextRestore {
+            caller: "act_launch",
+        };
+        match synapse_a11y::focus_window_with_intent(front, intent) {
+            Ok(()) => tracing::info!(
+                code = "LAUNCH_FRONT_WINDOW_KEPT",
+                front,
+                launched_pid,
+                "the launched program took the front; the user's window has it back"
+            ),
+            Err(error) => tracing::error!(
+                code = "LAUNCH_FRONT_WINDOW_LOST",
+                front,
+                launched_pid,
+                %error,
+                "the launched program took the front and it could not be given back"
+            ),
+        }
+        return;
     }
 }
 
@@ -8778,6 +8831,7 @@ fn launch_environment_block(params: &ActLaunchParams) -> Result<Vec<u16>, ErrorD
     Ok(block)
 }
 
+#[cfg(windows)]
 fn child_base_environment() -> BTreeMap<String, (String, String)> {
     let mut env: BTreeMap<String, (String, String)> = BTreeMap::new();
     for key in PROCESS_BASE_ENV_KEYS {
@@ -8792,6 +8846,29 @@ fn child_base_environment() -> BTreeMap<String, (String, String)> {
     add_windows_standard_environment(&mut env);
     add_windows_profile_environment(&mut env);
     env
+}
+
+/// The user's own session settings (home folder, display, session bus, language).
+/// Left out: Synapse's settings, which include its token, and what systemd sets for
+/// the Synapse service alone.
+#[cfg(not(windows))]
+fn child_base_environment() -> BTreeMap<String, (String, String)> {
+    std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value)))
+        .filter(|(key, _)| {
+            let service_only = [
+                "INVOCATION_ID",
+                "JOURNAL_STREAM",
+                "NOTIFY_SOCKET",
+                "SYSTEMD_EXEC_PID",
+                "MANAGERPID",
+                "MEMORY_PRESSURE_WATCH",
+                "MEMORY_PRESSURE_WRITE",
+            ];
+            !key.starts_with("SYNAPSE_") && !service_only.contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), (key, value.to_string_lossy().into_owned())))
+        .collect()
 }
 
 /// Resolves a bare executable name (`rg`, `findstr`, …) against a semicolon
@@ -8937,6 +9014,7 @@ fn merge_semicolon_env_value(
     }
 }
 
+#[cfg(windows)]
 fn ensure_child_temp_environment(env: &mut BTreeMap<String, (String, String)>) {
     if env.contains_key("TEMP") && env.contains_key("TMP") {
         return;
@@ -8979,7 +9057,7 @@ fn add_windows_registry_environment(env: &mut BTreeMap<String, (String, String)>
 }
 
 #[cfg(not(windows))]
-fn add_windows_registry_environment(_env: &mut BTreeMap<String, (String, String)>) {}
+fn ensure_child_temp_environment(_env: &mut BTreeMap<String, (String, String)>) {}
 
 #[cfg(windows)]
 fn read_windows_registry_environment_value(
@@ -9162,9 +9240,6 @@ fn add_windows_standard_environment(env: &mut BTreeMap<String, (String, String)>
     ensure_windows_pathext(env);
     ensure_windows_path_entries(env, &system_root);
 }
-
-#[cfg(not(windows))]
-fn add_windows_standard_environment(_env: &mut BTreeMap<String, (String, String)>) {}
 
 #[cfg(windows)]
 fn windows_directory() -> Option<String> {

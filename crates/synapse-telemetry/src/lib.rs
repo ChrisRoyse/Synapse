@@ -345,17 +345,8 @@ pub fn install_panic_hook() {
 
 #[must_use]
 pub fn default_log_dir() -> PathBuf {
-    if cfg!(windows) {
-        return env::var_os("LOCALAPPDATA")
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
-            .join("synapse")
-            .join("logs");
-    }
-
-    env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from(".synapse-state"))
+    synapse_core::host_dirs::local()
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("synapse")
         .join("logs")
 }

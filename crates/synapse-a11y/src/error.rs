@@ -5,13 +5,13 @@ pub type A11yResult<T> = Result<T, A11yError>;
 
 #[derive(Debug, Error)]
 pub enum A11yError {
-    #[error("Windows UI Automation is not available: {detail}")]
+    #[error("desktop access is not available: {detail}")]
     NotAvailable { detail: String },
     #[error("no foreground window is available: {detail}")]
     NoForeground { detail: String },
     #[error("UI Automation element is stale: {detail}")]
     ElementStale { detail: String },
-    #[error("UI Automation element has no supported click control pattern: {detail}")]
+    #[error("the element does not support this action: {detail}")]
     ElementPatternUnsupported { detail: String },
     #[error("UI Automation element does not support ValuePattern: {detail}")]
     ElementValueUnsupported { detail: String },

@@ -15,7 +15,7 @@ use super::{
 #[tool_router(router = audit_facade_tool_router, vis = "pub(in crate::server)")]
 impl SynapseService {
     #[tool(
-        description = "Public audit facade for the <=40 MCP surface. operation=command_query reads bounded CF_ACTION_LOG metadata without raw payloads (default is newest-first: with no start_key_hex/start_ts_ns it returns the most recent matches as a complete page and reports has_older + oldest_returned_ts_ns; supplying start_ts_ns or start_key_hex switches to forward paging); lifecycle_events/lifecycle_exits read sanitized daemon JSONL ledgers; profile_intelligence summarizes profile-linked audit rows; export_bundle writes a redacted local bundle only with explicit consent."
+        description = "Public audit facade for the <=40 MCP surface. operation=command_query reads bounded CF_ACTION_LOG metadata without raw payloads (default is newest-first: with no start_key_hex/start_ts_ns it returns the most recent matches as a complete page and reports has_older + oldest_returned_ts_ns; supplying start_ts_ns or start_key_hex switches to forward paging); verify_log checks every action log row against the linked hashes written with it and names rows changed, removed or added behind Synapse's back; save its head_hash elsewhere and pass it back later as known_head_hash to also catch a log rebuilt from scratch; lifecycle_events/lifecycle_exits read sanitized daemon JSONL ledgers; profile_intelligence summarizes profile-linked audit rows; export_bundle writes a redacted local bundle only with explicit consent."
     )]
     pub async fn audit(
         &self,
@@ -45,6 +45,40 @@ impl SynapseService {
                         sanitized.scanned_rows, sanitized.returned_count
                     ),
                     |out| out.command_query = Some(sanitized),
+                )))
+            }
+            AuditOperation::VerifyLog => {
+                let spec = params
+                    .0
+                    .verify_log
+                    .ok_or_else(|| missing_spec(AUDIT_TOOL, operation.as_str(), AUDIT_SOT))?;
+                let runtime = self.reflex_runtime()?;
+                let db = runtime
+                    .lock()
+                    .map_err(|_error| {
+                        crate::m1::mcp_error(
+                            synapse_core::error_codes::TOOL_INTERNAL_ERROR,
+                            "reflex runtime lock poisoned while opening the action log",
+                        )
+                    })?
+                    .storage_handle();
+                // The whole log is read and hashed, so keep it off the async threads
+                // and hold no lock that other agents need.
+                let report = tokio::task::spawn_blocking(move || {
+                    db.verify_action_log(spec.known_head_hash.as_deref())
+                })
+                .await
+                .map_err(|error| {
+                    crate::m1::mcp_error(
+                        synapse_core::error_codes::TOOL_INTERNAL_ERROR,
+                        format!("the action log check did not finish: {error}"),
+                    )
+                })?
+                .map_err(|error| crate::m1::mcp_error(error.code(), error.to_string()))?;
+                Ok(Json(audit_response(
+                    operation,
+                    "CF_ACTION_LOG rows + CF_ACTION_CHAIN links".to_owned(),
+                    |out| out.verify_log = Some(report),
                 )))
             }
             AuditOperation::LifecycleEvents => {

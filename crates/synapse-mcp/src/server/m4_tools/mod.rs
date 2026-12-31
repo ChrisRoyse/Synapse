@@ -31,9 +31,11 @@ const PROCESS_LIST_MAX_LIMIT: usize = 1000;
 const PROCESS_HISTORY_DEFAULT_LIMIT: usize = 20;
 const PROCESS_HISTORY_MAX_LIMIT: usize = 200;
 
+mod changes;
 mod facade;
 mod types;
 
+pub use self::changes::{FileChanges, WatchFiles};
 #[allow(clippy::wildcard_imports)]
 use self::facade::*;
 pub(super) use self::types::shell_input_schema;
@@ -87,6 +89,27 @@ fn shell_operator_panic_cleanup_verified(
     remaining_process_ids.is_empty()
         && !running
         && (!remote_cleanup_required || remote_cleanup_verified)
+}
+
+/// Whether a background job has ended, read from its own status file.
+async fn shell_job_finished(job_id: &str, session_id: &str) -> Result<bool, String> {
+    let params = ActRunShellStatusParams {
+        job_id: job_id.to_owned(),
+        tail_bytes: 0,
+    };
+    shell_job_status_blocking(params, session_id.to_owned(), "watch_files")
+        .await
+        .map(|status| !status.running)
+        .map_err(|error| error.message.to_string())
+}
+
+async fn start_watch(params: &mut ShellParams) -> Result<Option<changes::Watch>, ErrorData> {
+    match params.watch_files.take() {
+        Some(watch) => changes::Watch::start(watch, params.working_dir.clone())
+            .await
+            .map(Some),
+        None => Ok(None),
+    }
 }
 
 #[tool_router(router = m4_tool_router, vis = "pub(super)")]
@@ -166,7 +189,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "Facade for shell execution. operation=run executes an allowlisted child process; start creates a durable shell job with artifact paths and uses timeout_ms as the durable lifetime cap; status reads persisted job/output state; cancel terminates the exact durable job and returns before/after readback. durable_timeout_ms, execution_mode, and idempotency_key are run-only fields and are invalid for start/status/cancel.",
+        description = "Facade for shell execution. operation=run executes an allowlisted child process; start creates a durable shell job with artifact paths and uses timeout_ms as the durable lifetime cap; status reads persisted job/output state; cancel terminates the exact durable job and returns before/after readback. durable_timeout_ms, execution_mode, and idempotency_key are run-only fields and are invalid for start/status/cancel. Pass watch_files on run/start to get back the files the command added, edited or deleted, with those outside may_change marked; for a background job the list comes with its status once it ends.",
         input_schema = shell_input_schema()
     )]
     pub async fn shell(
@@ -174,7 +197,7 @@ impl SynapseService {
         params: Parameters<ShellParams>,
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<ShellFacadeResponse>, ErrorData> {
-        let params = params.0;
+        let mut params = params.0;
         let operation = params.operation;
         tracing::info!(
             code = "MCP_TOOL_INVOCATION",
@@ -184,6 +207,9 @@ impl SynapseService {
         );
         match operation {
             ShellOperation::Run => {
+                let watch = start_watch(&mut params).await?;
+                let session_id =
+                    super::context::mcp_session_id_from_request_context(&request_context)?;
                 let low_params = shell_run_params(params)?;
                 let source_id = low_params.command.clone();
                 let response = self
@@ -198,9 +224,19 @@ impl SynapseService {
                         )
                     })?
                     .0;
+                let file_changes = match (watch, &response.job_id, session_id) {
+                    (Some(watch), Some(job_id), Some(session_id)) if response.backgrounded => {
+                        watch.finish_with_job(job_id.clone(), session_id);
+                        None
+                    }
+                    (Some(watch), ..) => Some(watch.finish().await?),
+                    (None, ..) => None,
+                };
                 Ok(Json(ShellFacadeResponse {
                     operation,
                     source_of_truth: SHELL_FACADE_SOURCE_OF_TRUTH.to_owned(),
+                    file_changes,
+                    file_changes_pending: false,
                     run: Some(response),
                     start: None,
                     status: None,
@@ -208,6 +244,9 @@ impl SynapseService {
                 }))
             }
             ShellOperation::Start => {
+                let watch = start_watch(&mut params).await?;
+                let session_id =
+                    super::context::mcp_session_id_from_request_context(&request_context)?;
                 let low_params = shell_start_params(params)?;
                 let source_id = low_params.command.clone();
                 let response = self
@@ -222,9 +261,14 @@ impl SynapseService {
                         )
                     })?
                     .0;
+                if let (Some(watch), Some(session_id)) = (watch, session_id) {
+                    watch.finish_with_job(response.job.job_id.clone(), session_id);
+                }
                 Ok(Json(ShellFacadeResponse {
                     operation,
                     source_of_truth: SHELL_FACADE_SOURCE_OF_TRUTH.to_owned(),
+                    file_changes: None,
+                    file_changes_pending: false,
                     run: None,
                     start: Some(response),
                     status: None,
@@ -246,9 +290,13 @@ impl SynapseService {
                         )
                     })?
                     .0;
+                let job_id = response.job.job_id.as_str();
+                let ready = response.running || changes::job_report_ready(job_id).await;
                 Ok(Json(ShellFacadeResponse {
                     operation,
                     source_of_truth: SHELL_FACADE_SOURCE_OF_TRUTH.to_owned(),
+                    file_changes: changes::job_report(job_id, response.running)?,
+                    file_changes_pending: !ready,
                     run: None,
                     start: None,
                     status: Some(response),
@@ -273,6 +321,8 @@ impl SynapseService {
                 Ok(Json(ShellFacadeResponse {
                     operation,
                     source_of_truth: SHELL_FACADE_SOURCE_OF_TRUTH.to_owned(),
+                    file_changes: None,
+                    file_changes_pending: false,
                     run: None,
                     start: None,
                     status: None,

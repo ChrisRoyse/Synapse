@@ -212,7 +212,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_handle_dialog_impl(
         &self,
         session_id: &str,
@@ -365,20 +364,6 @@ impl SynapseService {
             status,
             read,
             handled,
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_handle_dialog_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _dialog: &NormalizedBrowserHandleDialogParams,
-    ) -> Result<BrowserHandleDialogResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_handle_dialog is only available on Windows in this build",
         ))
     }
 }

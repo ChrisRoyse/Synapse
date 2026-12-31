@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +29,8 @@ impl ModelDescriptor {
 
 #[must_use]
 pub fn default_model_dir() -> PathBuf {
-    env::var_os("LOCALAPPDATA")
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+    synapse_core::host_dirs::local()
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("synapse")
         .join("models")
 }

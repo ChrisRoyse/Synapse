@@ -15,9 +15,7 @@ use crate::m1::mcp_error;
 use crate::m2::postcondition::{
     ActPostcondition, default_verify_timeout_ms, postcondition_not_requested,
 };
-#[cfg(windows)]
 use crate::m2::postcondition::{hash_json, no_observed_delta_error, postcondition_observed_delta};
-#[cfg(windows)]
 use serde_json::json;
 
 #[cfg(windows)]
@@ -39,9 +37,7 @@ const MAX_SMOOTH_SCROLL_STEPS: u32 = 120;
 const WHEEL_DELTA: i32 = 120;
 #[cfg(windows)]
 const MAX_TARGETED_WHEEL_MESSAGES: usize = 1024;
-#[cfg(windows)]
 const SOURCE_UIA_SCROLL_PATTERN: &str = "uia_scroll_pattern.scroll_state";
-#[cfg(windows)]
 const SOURCE_UIA_SCROLL_ITEM: &str = "uia_scroll_item_pattern.bounding_rect";
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -55,6 +51,10 @@ pub struct ActScrollParams {
     pub dx: i32,
     pub at: Option<ActScrollPoint>,
     pub target: Option<ActScrollElementTarget>,
+    /// The window `at` is meant for, even where another one covers that point.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub in_window: Option<i64>,
     #[serde(default)]
     #[schemars(default)]
     pub smooth: bool,
@@ -113,32 +113,18 @@ pub(crate) async fn act_scroll_with_handle_and_boundary(
     }
 
     if let Some(target) = &params.target {
-        #[cfg(windows)]
+        if let Some(backend_node_id) = synapse_a11y::cdp_backend_from_element_id(&target.element_id)
         {
-            if let Some(backend_node_id) =
-                synapse_a11y::cdp_backend_from_element_id(&target.element_id)
-            {
-                return execute_cdp_scroll(
-                    &params,
-                    &target.element_id,
-                    backend_node_id,
-                    started,
-                    boundary,
-                )
-                .await;
-            }
-            return execute_uia_scroll(&params, &target.element_id, started, boundary).await;
+            return execute_cdp_scroll(
+                &params,
+                &target.element_id,
+                backend_node_id,
+                started,
+                boundary,
+            )
+            .await;
         }
-        #[cfg(not(windows))]
-        {
-            return Err(mcp_error(
-                error_codes::ACTION_TARGET_INVALID,
-                format!(
-                    "act_scroll target.element_id {} is not a CDP web element id; UIA element-target scroll requires Windows ScrollPattern or ScrollItemPattern",
-                    target.element_id
-                ),
-            ));
-        }
+        return execute_uia_scroll(&params, &target.element_id, started, boundary).await;
     }
 
     let actions = scroll_actions(&params)?;
@@ -212,7 +198,6 @@ fn validate_scroll_params(params: &ActScrollParams) -> Result<(), ErrorData> {
     Ok(())
 }
 
-#[cfg(windows)]
 async fn execute_cdp_scroll(
     params: &ActScrollParams,
     element_id: &ElementId,
@@ -320,7 +305,6 @@ async fn execute_cdp_scroll(
     Ok(response)
 }
 
-#[cfg(windows)]
 async fn execute_uia_scroll(
     params: &ActScrollParams,
     element_id: &ElementId,
@@ -375,7 +359,6 @@ async fn execute_uia_scroll(
     Ok(response)
 }
 
-#[cfg(windows)]
 fn uia_scroll_postcondition(
     params: &ActScrollParams,
     readback: &synapse_a11y::ElementScrollReadback,
@@ -412,7 +395,6 @@ fn uia_scroll_postcondition(
     ))
 }
 
-#[cfg(windows)]
 fn uia_scroll_backend_used(readback: &synapse_a11y::ElementScrollReadback) -> &'static str {
     if readback.method == "uia_scroll_item_pattern" {
         "uia_scroll_item_pattern"
@@ -421,7 +403,6 @@ fn uia_scroll_backend_used(readback: &synapse_a11y::ElementScrollReadback) -> &'
     }
 }
 
-#[cfg(windows)]
 fn uia_scroll_source_of_truth(readback: &synapse_a11y::ElementScrollReadback) -> &'static str {
     if readback.method == "uia_scroll_item_pattern" {
         SOURCE_UIA_SCROLL_ITEM
@@ -430,7 +411,6 @@ fn uia_scroll_source_of_truth(readback: &synapse_a11y::ElementScrollReadback) ->
     }
 }
 
-#[cfg(windows)]
 fn cdp_wheel_deltas(
     params: &ActScrollParams,
 ) -> Result<Vec<synapse_a11y::CdpWheelDelta>, ErrorData> {
@@ -449,7 +429,6 @@ fn cdp_wheel_deltas(
         .collect())
 }
 
-#[cfg(windows)]
 fn smooth_scroll_ticks(params: &ActScrollParams) -> Result<Vec<(i32, i32)>, ErrorData> {
     let step_count = smooth_step_count(params.dy, params.dx);
     let capacity = usize::try_from(step_count).map_err(|_err| {
@@ -470,12 +449,10 @@ fn smooth_scroll_ticks(params: &ActScrollParams) -> Result<Vec<(i32, i32)>, Erro
     Ok(ticks)
 }
 
-#[cfg(windows)]
 fn scroll_ticks_to_cdp_delta(ticks: i32) -> f64 {
     -f64::from(ticks.saturating_mul(WHEEL_DELTA))
 }
 
-#[cfg(windows)]
 fn verify_cdp_scroll_delta(
     verify_timeout_ms: u32,
     before: &synapse_a11y::CdpScrollState,
@@ -586,8 +563,8 @@ async fn execute_targeted_scroll_actions_platform(
     point: Point,
     boundary: super::OperatorPanicActionBoundary,
 ) -> Result<ScrollDispatchResult, ErrorData> {
-    let readback =
-        windows_hwnd_message_scroll_readback(point).map_err(|error| action_error_to_mcp(&error))?;
+    let readback = windows_hwnd_message_scroll_readback(point, params.in_window)
+        .map_err(|error| action_error_to_mcp(&error))?;
     let mut wheel_event_count = 0_usize;
     for delta in wheel_delta_chunks(params.dy).map_err(|error| action_error_to_mcp(&error))? {
         boundary.ensure("immediately_before_postmessage_vertical_wheel")?;
@@ -629,15 +606,48 @@ async fn execute_targeted_scroll_actions_platform(
     })
 }
 
+/// Linux programs ignore posted wheel events, so the scroll bars around that point are
+/// moved instead. The user's pointer and focus stay where they are.
 #[cfg(not(windows))]
 async fn execute_targeted_scroll_actions_platform(
-    _params: &ActScrollParams,
+    params: &ActScrollParams,
     point: Point,
-    _boundary: super::OperatorPanicActionBoundary,
+    boundary: super::OperatorPanicActionBoundary,
 ) -> Result<ScrollDispatchResult, ErrorData> {
-    Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-        detail: format!("act_scroll at={point:?} targeted window-message path requires Windows"),
-    }))
+    let failed =
+        |error: synapse_a11y::A11yError| crate::m1::mcp_error(error.code(), error.to_string());
+    let node = match params.in_window {
+        #[cfg(target_os = "linux")]
+        Some(window) => synapse_a11y::element_node_at_window_point(window, point),
+        _ => synapse_a11y::element_node_from_point(point),
+    }
+    .map_err(failed)?;
+    boundary.ensure("immediately_before_background_point_scroll")?;
+    let moved = match synapse_a11y::scroll_element(&node.element_id, params.dy, params.dx) {
+        Ok(moved) => moved,
+        // Nothing under that point scrolls: use the window's largest area that does.
+        Err(error @ synapse_a11y::A11yError::ElementPatternUnsupported { .. }) => {
+            let pane = params.in_window.and_then(largest_scroll_pane);
+            let pane = pane.ok_or_else(|| failed(error))?;
+            synapse_a11y::scroll_element(&pane, params.dy, params.dx).map_err(failed)?
+        }
+        Err(error) => return Err(failed(error)),
+    };
+    Ok(ScrollDispatchResult {
+        backend_used: "software_window_message",
+        wheel_event_count: usize::try_from(moved.scroll_call_count).unwrap_or(usize::MAX),
+    })
+}
+
+#[cfg(not(windows))]
+fn largest_scroll_pane(window: i64) -> Option<ElementId> {
+    synapse_a11y::snapshot_window_from_hwnd(window, 64)
+        .ok()?
+        .nodes
+        .into_iter()
+        .filter(|node| node.role == "scroll pane")
+        .max_by_key(|node| i64::from(node.bbox.w) * i64::from(node.bbox.h))
+        .map(|node| node.element_id)
 }
 
 async fn execute_scroll_actions(
@@ -852,7 +862,26 @@ struct ChildEnumContext {
 #[cfg(windows)]
 fn windows_hwnd_message_scroll_readback(
     point: Point,
+    in_window: Option<i64>,
 ) -> Result<HwndMessageScrollReadback, ActionError> {
+    if let Some(window) = in_window {
+        let root = hwnd_from_i64(window)?;
+        let bounds = window_rect(root)?;
+        if !rect_contains_point(&bounds, point) {
+            return Err(ActionError::TargetInvalid {
+                detail: format!(
+                    "act_scroll point {point:?} is outside window 0x{window:x} at {:?}",
+                    rect_tuple(&bounds)
+                ),
+            });
+        }
+        let _ = screen_lparam(point)?;
+        let target = best_child_hwnd_for_screen_point(root, bounds, point)?;
+        return Ok(HwndMessageScrollReadback {
+            hwnd: hwnd_to_i64(target.hwnd),
+            class_name: target.class_name,
+        });
+    }
     let seed = unsafe {
         WindowFromPoint(WinPoint {
             x: point.x,

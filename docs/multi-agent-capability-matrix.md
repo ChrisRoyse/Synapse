@@ -6,6 +6,11 @@
 > `reality`, `verification`, `replay`, `hygiene`. The surface is now 26 tools. Passages below
 > that describe those features are historical.
 
+> **Linux (2026-12-30):** the table describes Windows. On Linux, clicks, field edits, scrolls
+> and window moves in desktop programs use AT-SPI and X11 and need no foreground. Keys do:
+> they need the input lease and the target window in front. Chrome tabs behave the same on
+> both systems. Hidden desktops, audio and gamepads do not exist on Linux.
+
 This matrix is the checked-in closure artifact for #803 under the #717 multi-agent epic. It is not Full State Verification. D1 still requires manual MCP calls and separate Source-of-Truth reads before accepting any shipped behavior.
 
 The matrix covers the general computer-use action, perception, session, target, lease, reflex, and diagnostic MCP tools. Domain-specific profile, storage, audit-export, and replay tools are outside this matrix unless they directly own foreground, cursor, target, or background computer-control state.

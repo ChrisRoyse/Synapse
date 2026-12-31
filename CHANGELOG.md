@@ -12,6 +12,28 @@
 
 ## Unreleased
 
+- **Linux support.** Desktop programs (X11 and AT-SPI), Chrome tabs, screenshots, OCR,
+  program launch, the emergency-stop key, shell and storage work on Linux. Chrome also
+  works on servers without a screen. Install with `scripts/synapse-linux.sh`. The README
+  lists what Wayland and Linux in general cannot do.
+- `screenshot` works on a Chrome tab, hidden or not, and `region` crops its visible
+  part. It used to refuse (#2292).
+- `shell` accepts `watch_files`: the reply lists the files the command added, edited and
+  deleted, and marks those outside `may_change`. In `steps`, an outside change fails the
+  step. Background jobs report with their status.
+- `steps` marks a wait whose condition was already true before the step in front of it:
+  such a wait proves nothing about that step.
+- Action log rows are linked by hashes. `audit operation=verify_log` finds rows that were
+  changed, removed or added; with `known_head_hash` it also finds a rebuilt log.
+- A click is sent once. One without a visible effect used to be sent up to three times,
+  which could submit or pay twice. The reply now says it was sent but not confirmed.
+- Clicking a control in a background program on Windows no longer takes the user's focus.
+  UI Automation used to focus the control first, for up to 0.7 s (#2299).
+- `act` verb `scroll` scrolls the given element, or the agent's own window or tab. It
+  used to ignore `element_id`, treat 120 as 120 notches and turn the user's real mouse
+  wheel. 120 is one notch and positive is down.
+- `insert_text` and `append_text` without an element are only typed while the agent's own
+  window is in front; the refusal names the background alternative.
 - Browser commands no longer lose 250 ms each waiting for a debugging port that Chrome
   does not have open; Windows is asked who owns the port instead. The port must belong
   to that browser, so another program on 9222 is never mistaken for it (#2286).
@@ -27,8 +49,6 @@
   of polling pushed out everything else. Failed or slow ones still are (#2288).
 - A database table that has broken up into many tiny files is merged, and setup deletes
   the staging folders of finished runs (#2289).
-- The daemon builds and runs on Linux with the shell, session and storage tools. Browser
-  and window tools still need Windows.
 - Agents see full page addresses and titles, file paths, clipboard text, stored page
   data and form values. They used to be hidden or cut to `https://site/redacted`.
   Password, one-time-code and card fields and login cookie values stay hidden.

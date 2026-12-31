@@ -1695,14 +1695,12 @@ fn cdp_mutation_owner_root() -> Result<PathBuf, String> {
     let root = if let Some(configured) = std::env::var_os(CDP_MUTATION_OWNER_DIR_ENV) {
         PathBuf::from(configured)
     } else {
-        let local_appdata = std::env::var_os("LOCALAPPDATA").ok_or_else(|| {
+        let local_appdata = synapse_core::host_dirs::local().ok_or_else(|| {
             format!(
                 "{CDP_MUTATION_OWNER_DIR_ENV} and LOCALAPPDATA are both unset; durable CDP mutation ownership is unavailable"
             )
         })?;
-        PathBuf::from(local_appdata)
-            .join("synapse")
-            .join("cdp-mutation-owners")
+        local_appdata.join("synapse").join("cdp-mutation-owners")
     };
     if !root.is_absolute() {
         return Err(format!(

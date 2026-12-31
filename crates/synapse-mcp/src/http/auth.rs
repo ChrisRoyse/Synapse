@@ -12,7 +12,6 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 const TOKEN_ENV: &str = "SYNAPSE_BEARER_TOKEN";
-const APPDATA_ENV: &str = "APPDATA";
 const BRIDGE_REGISTER_TOKEN_HEADER: &str = "x-synapse-bridge-register-token";
 const BRIDGE_REGISTER_TOKEN_DOMAIN: &[u8] = b"synapse.chrome_bridge.register.v1";
 
@@ -174,8 +173,8 @@ fn load_env_token() -> anyhow::Result<(String, TokenSource)> {
 }
 
 fn token_file_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os(APPDATA_ENV)?;
-    Some(PathBuf::from(appdata).join("synapse").join("token.txt"))
+    let appdata = synapse_core::host_dirs::config()?;
+    Some(appdata.join("synapse").join("token.txt"))
 }
 
 fn normalize_token(raw: &str) -> anyhow::Result<String> {

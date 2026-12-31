@@ -1,5 +1,6 @@
 mod batch;
 pub mod cf;
+mod chain;
 pub mod codecs;
 pub mod compaction;
 pub mod error;
@@ -22,6 +23,7 @@ use synapse_core::{
     retention::{DEFAULTS, RetentionTtl},
 };
 
+pub use chain::ChainReport;
 pub use codecs::{decode_json, encode_json};
 pub use error::{StorageError, StorageResult};
 pub use gc::{GcCfReport, GcReport, GcTask, GcTaskReadback};
@@ -232,6 +234,10 @@ impl Db {
         if kvs.is_empty() {
             return Ok(());
         }
+        if cf_name == cf::CF_ACTION_LOG {
+            // Only the writer thread may add action log rows: it links them.
+            return self.batcher.put_batch(cf_name, kvs);
+        }
         let mut batch = WriteBatch::default();
         for (key, value) in kvs {
             batch.put_cf(&cf, key, value);
@@ -379,6 +385,9 @@ impl Db {
         let keys = keys.into_iter().map(Into::into).collect::<Vec<_>>();
         if keys.is_empty() {
             return Ok(());
+        }
+        if cf_name == cf::CF_ACTION_LOG {
+            return self.batcher.delete_batch(cf_name, keys);
         }
         let mut batch = WriteBatch::default();
         for key in keys {
@@ -739,6 +748,17 @@ impl Db {
         Ok(rows)
     }
 
+    /// Checks the action log against its links; `known_head` is an earlier head
+    /// hash that must still be part of the log.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::ReadFailed`] when rows or links cannot be read.
+    #[tracing::instrument(skip_all)]
+    pub fn verify_action_log(&self, known_head: Option<&str>) -> StorageResult<ChainReport> {
+        chain::verify(&self.inner, known_head)
+    }
+
     /// Compacts a whole column family.
     ///
     /// # Errors
@@ -835,7 +855,7 @@ fn cf_options(name: &'static str) -> Options {
     options.set_compression_type(DBCompressionType::Lz4);
 
     match name {
-        cf::CF_EVENTS | cf::CF_ACTION_LOG | cf::CF_REFLEX_AUDIT => {
+        cf::CF_EVENTS | cf::CF_ACTION_LOG | cf::CF_ACTION_CHAIN | cf::CF_REFLEX_AUDIT => {
             options.set_compression_type(DBCompressionType::Lz4);
             options.set_prefix_extractor(SliceTransform::create_fixed_prefix(8));
         }

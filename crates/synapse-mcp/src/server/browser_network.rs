@@ -1448,7 +1448,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_network_requests_impl(
         &self,
         session_id: &str,
@@ -1520,7 +1519,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_network_websockets_impl(
         &self,
         session_id: &str,
@@ -1596,7 +1594,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_network_har_impl(
         &self,
         session_id: &str,
@@ -1923,7 +1920,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_network_request_impl(
         &self,
         session_id: &str,
@@ -2040,7 +2036,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_network_overrides_impl(
         &self,
         session_id: &str,
@@ -2118,21 +2113,6 @@ impl SynapseService {
         ))
     }
 
-    #[cfg(not(windows))]
-    async fn browser_network_overrides_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _overrides: &NormalizedBrowserNetworkOverridesParams,
-    ) -> Result<BrowserNetworkOverridesResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_network_overrides is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_route_impl(
         &self,
         session_id: &str,
@@ -2356,76 +2336,6 @@ impl SynapseService {
             backend_tier_used: "cdp".to_owned(),
             required_foreground: false,
         })
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_route_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _route: &NormalizedBrowserRouteParams,
-    ) -> Result<BrowserRouteResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_route is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_network_request_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _request: &NormalizedBrowserNetworkRequestParams,
-    ) -> Result<BrowserNetworkRequestResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_network_request is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_network_requests_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _filters: &NormalizedBrowserNetworkRequestsParams,
-    ) -> Result<BrowserNetworkRequestsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_network_requests is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_network_websockets_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _filters: &NormalizedBrowserNetworkWebSocketsParams,
-    ) -> Result<BrowserNetworkWebSocketsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_network_websockets is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_network_har_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _har: &NormalizedBrowserNetworkHarParams,
-    ) -> Result<BrowserNetworkHarResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_network_har is only available on Windows in this build",
-        ))
     }
 }
 

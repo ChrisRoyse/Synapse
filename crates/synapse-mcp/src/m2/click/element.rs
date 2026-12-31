@@ -698,70 +698,6 @@ fn element_pattern_unsupported_coordinate_fallback_disabled_error(
     )
 }
 
-pub(super) async fn execute_element_postmessage_click(
-    params: &ActClickParams,
-    element: &ActClickElementTarget,
-    mut tier_attempts: Vec<ActClickTierAttempt>,
-    timing: DoubleClickTiming,
-    started: Instant,
-    boundary: crate::m2::OperatorPanicActionBoundary,
-) -> Result<ActClickResponse, ErrorData> {
-    let screen_point = match element_center(&element.element_id) {
-        Ok(point) => point,
-        Err(error) => {
-            let error_code = click_error_code(&error);
-            let reason_code = click_reason_for_error_code(&error_code);
-            tier_attempts.push(click_tier_failed(
-                CLICK_TIER_POSTMESSAGE,
-                reason_code,
-                error_code,
-                false,
-                error.message.to_string(),
-            ));
-            return Err(attach_click_tier_attempts(error, tier_attempts));
-        }
-    };
-    let backend_used =
-        match post_element_window_message_click(params, element, screen_point, timing, boundary)
-            .await
-        {
-            Ok(backend_used) => {
-                tier_attempts.push(click_tier_delivered(
-                    CLICK_TIER_POSTMESSAGE,
-                    false,
-                    "element click delivered through HWND PostMessage",
-                ));
-                backend_used
-            }
-            Err(error) => {
-                let error_code = click_error_code(&error);
-                let reason_code = click_reason_for_error_code(&error_code);
-                tier_attempts.push(click_tier_failed(
-                    CLICK_TIER_POSTMESSAGE,
-                    reason_code,
-                    error_code,
-                    false,
-                    error.message.to_string(),
-                ));
-                return Err(attach_click_tier_attempts(error, tier_attempts));
-            }
-        };
-
-    Ok(ActClickResponse {
-        ok: true,
-        used_invoke_pattern: false,
-        backend_used,
-        backend_tier_used: click_backend_tier_used(&tier_attempts),
-        required_foreground: click_required_foreground(&tier_attempts),
-        tier_attempts,
-        postcondition: postcondition_not_requested(),
-        press_hold_ms: params.hold_ms,
-        double_click_window_ms: timing.window_ms,
-        inter_click_delay_ms: timing.inter_click_delay_ms,
-        elapsed_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
-    })
-}
-
 fn coordinate_click_actions(params: &ActClickParams, screen_point: Point) -> Vec<Action> {
     let mut actions = Vec::with_capacity(usize::from(params.clicks) + 1);
     actions.push(Action::MouseMove {
@@ -854,7 +790,43 @@ async fn post_element_window_message_click(
     Ok("software_window_message".to_owned())
 }
 
-#[cfg(not(windows))]
+/// Linux programs ignore posted mouse events, so the control at that point performs
+/// its own click instead. The user's pointer and focus stay where they are.
+#[cfg(target_os = "linux")]
+async fn post_element_window_message_click(
+    params: &ActClickParams,
+    element: &ActClickElementTarget,
+    screen_point: Point,
+    _timing: DoubleClickTiming,
+    boundary: crate::m2::OperatorPanicActionBoundary,
+) -> Result<String, ErrorData> {
+    if params.button != MouseButton::Left || params.clicks != 1 {
+        return Err(action_error_to_mcp(&ActionError::BackendUnavailable {
+            detail: "Linux programs take only single left clicks in the background".to_owned(),
+        }));
+    }
+    let hwnd = element
+        .element_id
+        .parts()
+        .map_err(|error| {
+            action_error_to_mcp(&ActionError::TargetInvalid {
+                detail: format!("act_click element id {}: {error}", element.element_id),
+            })
+        })?
+        .hwnd;
+    let failed = |error: synapse_a11y::A11yError| {
+        action_error_to_mcp(&element_resolution_error(&element.element_id, error))
+    };
+    let node = synapse_a11y::element_node_at_window_point(hwnd, screen_point).map_err(failed)?;
+    boundary.ensure("immediately_before_background_point_click")?;
+    let action = synapse_a11y::click_element_action(&node.element_id).map_err(failed)?;
+    Ok(format!(
+        "{} {:?} at {},{} in window {hwnd:#x} performed its own click: {action:?}",
+        node.role, node.name, screen_point.x, screen_point.y
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 async fn post_element_window_message_click(
     _params: &ActClickParams,
     element: &ActClickElementTarget,
@@ -870,7 +842,6 @@ async fn post_element_window_message_click(
     }))
 }
 
-#[cfg(windows)]
 fn element_center(element_id: &synapse_core::ElementId) -> Result<Point, ErrorData> {
     let rect = if let Some(rect) = browser_ocr_rect_or_error(element_id)? {
         rect
@@ -917,7 +888,6 @@ fn element_resolution_error(
     }
 }
 
-#[cfg(windows)]
 fn browser_ocr_rect_or_error(
     element_id: &synapse_core::ElementId,
 ) -> Result<Option<synapse_core::Rect>, ErrorData> {
@@ -932,15 +902,6 @@ fn browser_ocr_rect_or_error(
         }
         None => Ok(None),
     }
-}
-
-#[cfg(not(windows))]
-fn element_center(element_id: &synapse_core::ElementId) -> Result<Point, ErrorData> {
-    Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-        detail: format!(
-            "act_click element target {element_id} requires Windows UI Automation bbox resolution"
-        ),
-    }))
 }
 
 fn element_is_coordinate_only(element_id: &synapse_core::ElementId) -> bool {

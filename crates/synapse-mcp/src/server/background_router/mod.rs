@@ -57,6 +57,8 @@ const TARGET_ACT_STATUS_VERIFY_NEEDED: &str = "verify_needed";
 const TARGET_ACT_STATUS_REFUSED: &str = "refused";
 const TARGET_ACT_STATUS_ERROR: &str = "error";
 const TARGET_ACT_KNOWN_VERBS: &str = "read, screenshot, navigate, set_field, insert_text, append_text, set_selection, click, dblclick, hover, tap, scroll, dispatch_event, clear, focus, blur, select_text, check, uncheck, type, key, press, select, submit, save, cleanup_notepad_tabs, run_shell, focus_window, set_window_bounds";
+/// Wheel movement of one notch.
+const WHEEL_NOTCH: i32 = 120;
 const ACT_FACADE_SOURCE_OF_TRUTH: &str = "act facade CF_ACTION_LOG command audit row + target/action audit row + post-action target readback + synapse_action input lease + daemon-tool-events.jsonl";
 const TARGET_ACT_SECRET_SAFE_REDACTION_POLICY: &str = "target_act_secret_safe_v1";
 const TARGET_ACT_FOREGROUND_ROUTE_REMEDIATION: &str = "call act operation=foreground with the same action payload and a non-empty reason; the facade acquires the foreground input lease, temporarily sets break_glass, runs target_act, restores the prior profile, and releases the lease";
@@ -5081,6 +5083,17 @@ impl NotepadSaveCommandSource {
     }
 }
 
+#[cfg(not(windows))]
+fn send_notepad_save_command(
+    _hwnd: i64,
+    _source: NotepadSaveCommandSource,
+) -> Result<TargetActSaveAttempt, ErrorData> {
+    Err(mcp_error(
+        error_codes::ACTION_BACKEND_UNAVAILABLE,
+        "target_act verb=save works with Windows Notepad only; write the file with shell instead",
+    ))
+}
+
 #[cfg(windows)]
 fn send_notepad_save_command(
     hwnd: i64,
@@ -5137,17 +5150,6 @@ fn send_notepad_save_command(
         },
         win32_result: sent.then_some(win32_result),
     })
-}
-
-#[cfg(not(windows))]
-fn send_notepad_save_command(
-    _hwnd: i64,
-    _source: NotepadSaveCommandSource,
-) -> Result<TargetActSaveAttempt, ErrorData> {
-    Err(mcp_error(
-        error_codes::ACTION_TARGET_INVALID,
-        "target_act verb=save Notepad WM_COMMAND route is only available on Windows",
-    ))
 }
 
 fn target_act_session_id(
@@ -5272,7 +5274,6 @@ fn target_act_validate_dom_primitive_params(
     target_act_validate_dom_locator(action, params)
 }
 
-#[cfg(windows)]
 async fn target_act_cdp_dom_primitive(
     service: &SynapseService,
     action: &'static str,
@@ -5494,27 +5495,6 @@ async fn target_act_cdp_dom_primitive(
             target_act_error_result("synapse_a11y.cdp_dom_primitive_node", error),
         )),
     }
-}
-
-#[cfg(not(windows))]
-async fn target_act_cdp_dom_primitive(
-    _service: &SynapseService,
-    action: &'static str,
-    _element_id: ElementId,
-    _request_context: &RequestContext<RoleServer>,
-) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    let error = mcp_error(
-        error_codes::ACTION_TARGET_INVALID,
-        format!(
-            "target_act verb={action} observed CDP element_id primitives require Windows CDP action support"
-        ),
-    );
-    Ok((
-        "synapse_a11y.cdp_dom_primitive_node",
-        false,
-        target_act_error_status(&error),
-        target_act_error_result("synapse_a11y.cdp_dom_primitive_node", error),
-    ))
 }
 
 async fn target_act_browser_dom_action(
@@ -6000,7 +5980,6 @@ async fn target_act_coordinate_click(
     }
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct TargetActTapElement {
     backend_node_id: i64,
@@ -6011,7 +5990,6 @@ struct TargetActTapElement {
     element_id: Option<String>,
 }
 
-#[cfg(windows)]
 async fn target_act_touch_tap(
     service: &SynapseService,
     params: &TargetActParams,
@@ -6150,30 +6128,11 @@ async fn target_act_touch_tap(
     }
 }
 
-#[cfg(not(windows))]
-async fn target_act_touch_tap(
-    _service: &SynapseService,
-    _params: &TargetActParams,
-    _request_context: &RequestContext<RoleServer>,
-) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    let error = mcp_error(
-        error_codes::ACTION_TARGET_INVALID,
-        "target_act verb=tap requires Windows raw-CDP action support for Input.dispatchTouchEvent; use verb=click explicitly for non-touch mouse behavior",
-    );
-    Ok((
-        "synapse_a11y.cdp_touch_tap",
-        false,
-        target_act_error_status(&error),
-        target_act_error_result("target_act", error),
-    ))
-}
-
 /// #1349: background-safe target-bound window move/resize. Resolves the bound
 /// window HWND (native Window target, or the browser window behind a Cdp target),
 /// drives SetWindowPos without activation, and reads the resulting outer rect
 /// back so the caller gets requested-vs-actual bounds (min-size constraints) and
 /// minimized state. No human-foreground fallback, no implicit target.
-#[cfg(windows)]
 fn target_act_set_window_bounds(
     service: &SynapseService,
     params: &TargetActParams,
@@ -6304,19 +6263,6 @@ fn target_act_set_window_bounds(
     }
 }
 
-#[cfg(not(windows))]
-fn target_act_set_window_bounds(
-    _service: &SynapseService,
-    _params: &TargetActParams,
-    _request_context: &RequestContext<RoleServer>,
-) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    Err(mcp_error(
-        error_codes::ACTION_TARGET_INVALID,
-        "target_act verb=set_window_bounds requires Windows SetWindowPos support",
-    ))
-}
-
-#[cfg(windows)]
 async fn target_act_hover(
     service: &SynapseService,
     params: &TargetActParams,
@@ -6454,24 +6400,6 @@ async fn target_act_hover(
     }
 }
 
-#[cfg(not(windows))]
-async fn target_act_hover(
-    _service: &SynapseService,
-    _params: &TargetActParams,
-    _request_context: &RequestContext<RoleServer>,
-) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    let error = mcp_error(
-        error_codes::ACTION_TARGET_INVALID,
-        "target_act verb=hover requires Windows raw-CDP action support for Input.dispatchMouseEvent(mouseMoved)",
-    );
-    Ok((
-        "synapse_a11y.cdp_aim_node",
-        false,
-        target_act_error_status(&error),
-        target_act_error_result("target_act", error),
-    ))
-}
-
 /// Route a DOM-locator click/dblclick/press to the REAL trusted-input lane
 /// (#1348 headline #1/#2). For the normal Chrome bridge target this dispatches
 /// chrome.debugger `Input.dispatchMouseEvent` (isTrusted=true) instead of the
@@ -6480,7 +6408,6 @@ async fn target_act_hover(
 /// tracked follow-up). `bridge_action` is the cdpInput action ("click"/
 /// "dblclick"); `fallback_action` is the DOM-action verb used when the real lane
 /// does not apply (so verb=press keeps its named-button fallback semantics).
-#[cfg(windows)]
 async fn target_act_dom_locator_pointer(
     service: &SynapseService,
     bridge_action: &'static str,
@@ -6508,7 +6435,6 @@ async fn target_act_dom_locator_pointer(
     // synthetic/broken input lane — raw-CDP locator clicks are now real and
     // trusted, mirroring the verb=tap raw-CDP path. Bridge-only targets fall
     // through to the cdpInput lane below.
-    #[cfg(windows)]
     if let Some(endpoint) = synapse_a11y::endpoint_for_window(*window_hwnd) {
         let raw_details = json!({
             "session_id": &session_id,
@@ -6602,18 +6528,6 @@ async fn target_act_dom_locator_pointer(
     .await
 }
 
-#[cfg(not(windows))]
-async fn target_act_dom_locator_pointer(
-    service: &SynapseService,
-    _bridge_action: &'static str,
-    fallback_action: &'static str,
-    params: &TargetActParams,
-    request_context: &RequestContext<RoleServer>,
-) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    target_act_browser_dom_action(service, fallback_action, params, request_context).await
-}
-
-#[cfg(windows)]
 async fn target_act_bridge_cdp_input(
     service: &SynapseService,
     action: &'static str,
@@ -6728,7 +6642,6 @@ async fn target_act_bridge_cdp_input(
     }
 }
 
-#[cfg(windows)]
 fn target_act_validate_bridge_cdp_input(
     action: &str,
     coordinate: Option<TargetActCoordinate>,
@@ -6774,7 +6687,6 @@ fn target_act_validate_bridge_cdp_input(
     Ok(())
 }
 
-#[cfg(windows)]
 async fn target_act_hover_dispatch(
     endpoint: &str,
     window_hwnd: i64,
@@ -6836,7 +6748,6 @@ fn target_act_click_modifiers_cdp_mask(modifiers: &[TargetActClickModifier]) -> 
 /// mouseMoved→mousePressed→mouseReleased), mirroring `target_act_touch_tap_dispatch`
 /// but with mouse instead of touch. isTrusted=true, so activation-guarded handlers
 /// fire — the raw-CDP analogue of the bridge cdpInput real-click lane (#1348).
-#[cfg(windows)]
 async fn target_act_raw_cdp_click_dispatch(
     endpoint: &str,
     window_hwnd: i64,
@@ -6892,7 +6803,6 @@ async fn target_act_raw_cdp_click_dispatch(
     }))
 }
 
-#[cfg(windows)]
 async fn target_act_touch_tap_dispatch(
     endpoint: &str,
     window_hwnd: i64,
@@ -6971,7 +6881,6 @@ async fn target_act_touch_tap_dispatch(
     Ok(result)
 }
 
-#[cfg(windows)]
 async fn target_act_validate_observed_cdp_element_target(
     endpoint: &str,
     window_hwnd: i64,
@@ -7024,7 +6933,6 @@ fn target_act_cdp_target_matches_session_or_frame(
         })
 }
 
-#[cfg(windows)]
 async fn target_act_tap_element(
     endpoint: &str,
     window_hwnd: i64,
@@ -7177,7 +7085,6 @@ async fn target_act_tap_element(
     ))
 }
 
-#[cfg(windows)]
 async fn target_act_locate_tap_element(
     endpoint: &str,
     window_hwnd: i64,
@@ -7354,75 +7261,178 @@ fn trimmed_non_empty_string(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// #1353: `verb=scroll` routes to the real `act_scroll` wheel primitive (visible
-/// in break_glass), which the hidden-tool route guidance advertises. Wheel deltas
-/// come in `args` as `[dx, dy]` (e.g. `["0","120"]`); an optional screen-space
-/// `x`/`y` sets the wheel point, and omitting it scrolls the focused/claimed
-/// target window — the native egui/wgpu viewport case.
+/// Scrolls the page area under a point (or the middle), or the nearest area around it
+/// that can scroll, and answers where it was and is.
+const PAGE_SCROLL_JS: &str = r"((x, y, dx, dy) => {
+  let box = document.elementFromPoint(x ?? innerWidth / 2, y ?? innerHeight / 2);
+  const scrolls = (style) => /(auto|scroll|overlay)/.test(style);
+  const root = document.scrollingElement ?? document.documentElement;
+  while (box && box !== root) {
+    const style = getComputedStyle(box);
+    if ((dy && box.scrollHeight > box.clientHeight && scrolls(style.overflowY)) ||
+        (dx && box.scrollWidth > box.clientWidth && scrolls(style.overflowX))) break;
+    box = box.parentElement ?? box.getRootNode().host;
+  }
+  box ??= root;
+  const at = () => [Math.round(box.scrollLeft), Math.round(box.scrollTop)];
+  const before = at();
+  box.scrollBy({ left: dx, top: dy, behavior: 'instant' });
+  const after = at();
+  return { before, after, end: [box.scrollWidth - box.clientWidth, box.scrollHeight - box.clientHeight] };
+})";
+
+/// `verb=scroll`: `args` holds wheel movement as `[dx, dy]`, 120 per notch, positive
+/// to the right and down. It scrolls the given element, or the session's own window or
+/// tab at x/y (its middle by default), and never turns the user's real mouse wheel.
 async fn target_act_scroll(
     service: &SynapseService,
     params: &TargetActParams,
     request_context: &RequestContext<RoleServer>,
 ) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    let parse_delta = |raw: &str| -> Result<i32, ErrorData> {
-        raw.trim().parse::<i32>().map_err(|_| {
-            mcp_error(
-                error_codes::TOOL_PARAMS_INVALID,
-                format!("target_act verb=scroll args must be integer deltas [dx, dy]; got {raw:?}"),
-            )
+    let invalid = |message: String| mcp_error(error_codes::TOOL_PARAMS_INVALID, message);
+    let delta = |index: usize| -> Result<i32, ErrorData> {
+        params.args.get(index).map_or(Ok(0), |raw| {
+            raw.trim().parse::<i32>().map_err(|_| {
+                invalid(format!(
+                    "act verb=scroll args must be whole numbers [dx, dy]; got {raw:?}"
+                ))
+            })
         })
     };
-    let dx = params
-        .args
-        .first()
-        .map(|s| parse_delta(s))
-        .transpose()?
-        .unwrap_or(0);
-    let dy = params
-        .args
-        .get(1)
-        .map(|s| parse_delta(s))
-        .transpose()?
-        .unwrap_or(0);
+    let (dx, dy) = (delta(0)?, delta(1)?);
     if dx == 0 && dy == 0 {
-        return Err(mcp_error(
-            error_codes::TOOL_PARAMS_INVALID,
-            "target_act verb=scroll requires wheel deltas in args as [dx, dy] (e.g. args=[\"0\",\"120\"] to scroll down)",
+        return Err(invalid(
+            "act verb=scroll needs wheel movement in args as [dx, dy], 120 per notch, positive to the right and down (e.g. args=[\"0\",\"360\"] for three notches down)".to_owned(),
         ));
     }
-    let at = match target_act_coordinate(params)? {
-        Some(coordinate) => match coordinate.space {
-            TargetActCoordinateSpace::Screen => Some(ActScrollPoint {
-                x: coordinate.x,
-                y: coordinate.y,
-            }),
-            other => {
-                return Err(mcp_error(
-                    error_codes::TOOL_PARAMS_INVALID,
-                    format!(
-                        "target_act verb=scroll supports coordinate_space=screen for the at-point (got {other:?}); omit x/y to scroll the focused target window"
-                    ),
-                ));
-            }
-        },
-        None => None,
+    let session_id = target_act_session_id(request_context, "scroll")?;
+    let target = service.session_target(Some(&session_id))?;
+    let at = target_act_coordinate(params)?;
+    // Whole notches, and at least one for any movement asked for.
+    let notches = |delta: i32| {
+        if delta == 0 {
+            0
+        } else {
+            (delta / WHEEL_NOTCH).abs().max(1) * delta.signum()
+        }
     };
-    let scroll_params = ActScrollParams {
-        dx,
-        dy,
-        at,
+    let mut scroll = ActScrollParams {
+        dx: notches(dx),
+        // A wheel counts upwards.
+        dy: -notches(dy),
+        at: None,
         target: None,
+        in_window: None,
         smooth: false,
         verify_delta: false,
         verify_timeout_ms: default_verify_timeout_ms(),
     };
+    if let Some(element_id) = &params.element_id {
+        let element_id = synapse_core::ElementId::parse(element_id).map_err(|_| {
+            invalid(format!(
+                "act verb=scroll cannot scroll element {element_id}; for a page element use browser_dom operation=scroll_into_view, or give x/y with coordinate_space=viewport"
+            ))
+        })?;
+        scroll.target = Some(crate::m2::ActScrollElementTarget { element_id });
+    } else {
+        match target {
+            Some(SessionTarget::Cdp {
+                window_hwnd,
+                cdp_target_id,
+            }) => {
+                let point = match at {
+                    None => (None, None),
+                    Some(at) if at.space == TargetActCoordinateSpace::Viewport => {
+                        (Some(at.x), Some(at.y))
+                    }
+                    Some(_) => {
+                        return Err(invalid(
+                            "act verb=scroll on a tab takes x/y with coordinate_space=viewport"
+                                .to_owned(),
+                        ));
+                    }
+                };
+                ensure_target_act_operator_panic_boundary("scroll_before_input_delivery")?;
+                let expression = format!(
+                    "({PAGE_SCROLL_JS})({}, {}, {dx}, {dy})",
+                    json!(point.0),
+                    json!(point.1)
+                );
+                let result = service
+                    .browser_evaluate_impl(
+                        &session_id,
+                        window_hwnd,
+                        &cdp_target_id,
+                        &expression,
+                        None,
+                        None,
+                        &[],
+                        false,
+                        true,
+                        5_000,
+                    )
+                    .await
+                    .map(|response| Json(json!({ "scrolled": response.value })));
+                return target_act_delegate_response("browser_evaluate", result);
+            }
+            Some(SessionTarget::Window { hwnd }) => {
+                let bounds = synapse_a11y::foreground_context(hwnd)
+                    .map_err(|error| mcp_error(error.code(), error.to_string()))?
+                    .window_bounds;
+                let point = match at {
+                    None => (bounds.x + bounds.w / 2, bounds.y + bounds.h / 2),
+                    Some(at) if at.space == TargetActCoordinateSpace::Window => {
+                        (bounds.x + at.x, bounds.y + at.y)
+                    }
+                    Some(at) if at.space == TargetActCoordinateSpace::Screen => (at.x, at.y),
+                    Some(_) => {
+                        return Err(invalid(
+                            "act verb=scroll on a window takes x/y with coordinate_space=window or screen"
+                                .to_owned(),
+                        ));
+                    }
+                };
+                scroll.at = Some(ActScrollPoint {
+                    x: point.0,
+                    y: point.1,
+                });
+                scroll.in_window = Some(hwnd);
+            }
+            None => {
+                return Err(mcp_error(
+                    error_codes::TARGET_NOT_SET,
+                    "act verb=scroll needs an element_id, or a window or tab bound with target operation=set",
+                ));
+            }
+        }
+    }
     ensure_target_act_operator_panic_boundary("scroll_before_input_delivery")?;
-    target_act_delegate_response(
-        "act_scroll",
-        service
-            .act_scroll(Parameters(scroll_params), request_context.clone())
-            .await,
-    )
+    let mut response = service
+        .act_scroll(Parameters(scroll.clone()), request_context.clone())
+        .await;
+    // Older Windows controls have no scroll interface but do take wheel messages. Nothing
+    // was sent yet, so send those to the control under the element, in its own window.
+    if cfg!(windows)
+        && let (Err(error), Some(target)) = (&response, &scroll.target)
+        && target_act_error_code(error) == Some(error_codes::ACTION_ELEMENT_PATTERN_UNSUPPORTED)
+        && let Ok(area) = synapse_a11y::element_bounding_rect(&target.element_id)
+        && area.w > 0
+        && area.h > 0
+        && let Ok(parts) = target.element_id.parts()
+        && let Ok(window) = synapse_a11y::top_level_root_hwnd(parts.hwnd)
+    {
+        ensure_target_act_operator_panic_boundary("scroll_before_wheel_message")?;
+        scroll.target = None;
+        scroll.at = Some(ActScrollPoint {
+            x: area.x + area.w / 2,
+            y: area.y + area.h / 2,
+        });
+        scroll.in_window = Some(window);
+        response = service
+            .act_scroll(Parameters(scroll), request_context.clone())
+            .await;
+    }
+    target_act_delegate_response("act_scroll", response)
 }
 
 fn target_act_coordinate(
@@ -8753,7 +8763,9 @@ async fn target_act_insert_or_append_text(
         }
     }
 
-    let type_params = target_act_type_params(text, params.wait_timeout_ms, None)?;
+    // Real keys go to whatever window is in front, so say which one these are meant for.
+    let window = target_act_optional_session_target_window_hwnd(service, request_context)?;
+    let type_params = target_act_type_params(text, params.wait_timeout_ms, window)?;
     ensure_target_act_operator_panic_boundary("text_insert_before_type_delivery")?;
     let type_response = service
         .act_type(Parameters(type_params), request_context.clone())
@@ -9123,7 +9135,6 @@ async fn target_act_set_selection_web(
     end: u32,
     request_context: &RequestContext<RoleServer>,
 ) -> Result<(&'static str, bool, &'static str, Value), ErrorData> {
-    #[cfg(windows)]
     {
         const DELEGATED_TOOL: &str = "synapse_a11y.cdp_evaluate_on_element";
         let session_id = target_act_session_id(request_context, "set_selection")?;
@@ -9338,20 +9349,6 @@ async fn target_act_set_selection_web(
                 target_act_error_result(DELEGATED_TOOL, error),
             )),
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (service, element_id, start, end, request_context);
-        let error = mcp_error(
-            error_codes::ACTION_TARGET_INVALID,
-            "target_act verb=set_selection observed CDP element_id support requires Windows CDP action support",
-        );
-        Ok((
-            "synapse_a11y.cdp_evaluate_on_element",
-            false,
-            target_act_error_status(&error),
-            target_act_error_result("synapse_a11y.cdp_evaluate_on_element", error),
-        ))
     }
 }
 

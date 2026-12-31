@@ -45,7 +45,6 @@ const METHOD_NATIVE_TEXT_MESSAGE: &str = "uia_native_window_text_message";
 /// Text was inserted into a web input via CDP `Input.insertText` after focusing
 /// the DOM node. Verify via `observe`/`find` (the node's `value`) — this path
 /// dispatches into the renderer, so a follow-up readback is required (#686).
-#[cfg(windows)]
 const TEXT_INTEGRITY_CDP_INSERT_TEXT: &str =
     "cdp_insert_text_dispatch_only_requires_target_readback";
 
@@ -136,7 +135,6 @@ pub struct ActTypeResponse {
 /// Routes `act_type into_element=<web element id>` through CDP (#686): resolve
 /// the browser endpoint from the element's window, focus the DOM node, and
 /// insert the text. Fail-loud if the endpoint/node is gone.
-#[cfg(windows)]
 async fn cdp_type_into_element(
     element_id: &ElementId,
     backend_node_id: i64,
@@ -232,13 +230,11 @@ async fn cdp_type_into_element(
     })
 }
 
-#[cfg(windows)]
 enum CdpTypeTransportError {
     Raw(synapse_a11y::A11yError),
     Extension(crate::chrome_debugger_bridge::ChromeDebuggerBridgeError),
 }
 
-#[cfg(windows)]
 impl CdpTypeTransportError {
     fn code(&self) -> &'static str {
         match self {
@@ -260,7 +256,6 @@ impl CdpTypeTransportError {
     }
 }
 
-#[cfg(windows)]
 fn cdp_transport_error(operation: &str, error: CdpTypeTransportError) -> ErrorData {
     mcp_error(
         error.code(),
@@ -268,7 +263,6 @@ fn cdp_transport_error(operation: &str, error: CdpTypeTransportError) -> ErrorDa
     )
 }
 
-#[cfg(windows)]
 async fn cdp_or_extension_node_value(
     endpoint: Option<&str>,
     hwnd: i64,
@@ -287,7 +281,6 @@ async fn cdp_or_extension_node_value(
         .map_err(CdpTypeTransportError::Extension)
 }
 
-#[cfg(windows)]
 async fn cdp_or_extension_type_node(
     endpoint: Option<&str>,
     hwnd: i64,
@@ -332,7 +325,6 @@ pub(crate) async fn act_type_with_handle_and_boundary(
 
     if let Some(element_id) = &params.into_element {
         // #686: a web element id (cdcd sentinel) routes through CDP focus+insert.
-        #[cfg(windows)]
         if let Some(backend) = synapse_a11y::cdp_backend_from_element_id(element_id) {
             return cdp_type_into_element(
                 element_id,
@@ -554,7 +546,6 @@ async fn verified_set_element_value(
     }
 }
 
-#[cfg(windows)]
 fn ensure_value_pattern_target_safe_for_act_type(element_id: &ElementId) -> Result<(), ErrorData> {
     let hwnd = element_id
         .parts()
@@ -577,11 +568,6 @@ fn ensure_value_pattern_target_safe_for_act_type(element_id: &ElementId) -> Resu
             &metadata,
         ));
     }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn ensure_value_pattern_target_safe_for_act_type(_element_id: &ElementId) -> Result<(), ErrorData> {
     Ok(())
 }
 

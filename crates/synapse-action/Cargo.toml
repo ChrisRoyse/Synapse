@@ -27,6 +27,7 @@ windows.workspace = true
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 arboard.workspace = true
 enigo = { workspace = true, features = ["x11rb"] }
+x11rb.workspace = true
 
 [lints.rust]
 unsafe_code = "allow"

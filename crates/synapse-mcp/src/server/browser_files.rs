@@ -247,7 +247,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_file_upload_impl(
         &self,
         session_id: &str,
@@ -323,20 +322,6 @@ impl SynapseService {
             endpoint,
             upload.operation,
             result,
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_file_upload_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _upload: &NormalizedBrowserFileUploadParams,
-    ) -> Result<BrowserFileUploadResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_file_upload is only available on Windows in this build",
         ))
     }
 }

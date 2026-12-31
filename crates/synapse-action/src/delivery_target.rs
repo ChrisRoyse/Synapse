@@ -33,7 +33,7 @@ impl InputDeliveryTarget {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn resolve_window_impl(hwnd: i64, source: &'static str) -> ActionResult<InputDeliveryTarget> {
     let identity =
         synapse_a11y::window_root_identity(hwnd).map_err(|error| ActionError::TargetInvalid {
@@ -48,7 +48,7 @@ fn resolve_window_impl(hwnd: i64, source: &'static str) -> ActionResult<InputDel
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn resolve_window_impl(hwnd: i64, source: &'static str) -> ActionResult<InputDeliveryTarget> {
     Err(ActionError::BackendUnavailable {
         detail: format!(

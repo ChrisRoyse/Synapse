@@ -16,6 +16,8 @@ pub const CF_OCR_CACHE: &str = "CF_OCR_CACHE";
 pub const CF_TELEMETRY: &str = "CF_TELEMETRY";
 /// Emitted action log.
 pub const CF_ACTION_LOG: &str = "CF_ACTION_LOG";
+/// Links between action log rows that make tampering show; see `chain`.
+pub const CF_ACTION_CHAIN: &str = "CF_ACTION_CHAIN";
 /// Process start/exit history.
 pub const CF_PROCESS_HISTORY: &str = "CF_PROCESS_HISTORY";
 /// Generic bounded key-value extension.
@@ -50,7 +52,7 @@ pub const CF_AGENT_EVENTS: &str = "CF_AGENT_EVENTS";
 pub const CF_AGENT_TRANSCRIPTS: &str = "CF_AGENT_TRANSCRIPTS";
 
 /// PRD §4 column family names, excluding `RocksDB`'s implicit `default` CF.
-pub const ALL_COLUMN_FAMILIES: [&str; 17] = [
+pub const ALL_COLUMN_FAMILIES: [&str; 18] = [
     CF_EVENTS,
     CF_OBSERVATIONS,
     CF_PROFILES,
@@ -60,6 +62,7 @@ pub const ALL_COLUMN_FAMILIES: [&str; 17] = [
     CF_OCR_CACHE,
     CF_TELEMETRY,
     CF_ACTION_LOG,
+    CF_ACTION_CHAIN,
     CF_PROCESS_HISTORY,
     CF_KV,
     CF_TIMELINE,

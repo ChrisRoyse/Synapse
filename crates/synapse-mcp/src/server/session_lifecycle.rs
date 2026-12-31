@@ -1774,7 +1774,6 @@ fn remove_session_cdp_target_owners(
     Ok(owned)
 }
 
-#[cfg(windows)]
 async fn close_cdp_target_for_cleanup(
     target_id: &str,
     owner: &CdpTargetOwner,
@@ -1810,28 +1809,15 @@ async fn close_cdp_target_for_cleanup(
         })
 }
 
-#[cfg(windows)]
 fn is_chrome_bridge_endpoint(endpoint: &str) -> bool {
     endpoint.starts_with("chrome-extension://")
         && (endpoint.ends_with("/chrome.tabs") || endpoint.ends_with("/chrome.debugger"))
 }
 
-#[cfg(windows)]
 fn chrome_bridge_close_target_already_absent(detail: &str, target_id: &str) -> bool {
     detail.contains("targetIdHint")
         && detail.contains(target_id)
         && detail.contains("did not match any chrome.tabs tab id")
-}
-
-#[cfg(not(windows))]
-async fn close_cdp_target_for_cleanup(
-    target_id: &str,
-    owner: &CdpTargetOwner,
-) -> Result<CdpCleanupCloseOutcome, String> {
-    Err(format!(
-        "CDP target cleanup is only available on Windows; target_id={target_id:?} endpoint={:?}",
-        owner.endpoint
-    ))
 }
 
 fn owned_input_count(snapshot: &synapse_action::SessionInputSnapshot, session_id: &str) -> usize {

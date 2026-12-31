@@ -4,7 +4,7 @@ use crate::{A11yResult, UIElement, platform};
 
 /// Native-window lifetime cache of a separately verified Chrome bridge identity.
 /// These operations do not grant tab ownership or change foreground state.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use platform::{chrome_window_id, forget_chrome_window_id, remember_chrome_window_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub fn current_foreground_context() -> A11yResult<ForegroundContext> {
 }
 
 /// Background-safe window move/resize outcome (#1349).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use platform::WindowBoundsOutcome;
 
 /// Move and/or resize a top-level window WITHOUT activating it, reading the
@@ -60,7 +60,7 @@ pub use platform::WindowBoundsOutcome;
 ///
 /// Returns an error if the HWND is not a live window, a requested dimension is
 /// not positive, or the underlying Win32 calls fail.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn set_window_bounds(
     hwnd: i64,
     x: Option<i32>,

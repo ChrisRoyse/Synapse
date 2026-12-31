@@ -7,7 +7,7 @@ use std::{
 
 use rocksdb::{DB, WriteBatch, WriteOptions};
 
-use crate::{StorageError, StorageResult};
+use crate::{StorageError, StorageResult, cf, chain};
 
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const STORAGE_WRITE_BATCH_FLUSHES_TOTAL: &str = "storage_write_batch_flushes_total";
@@ -20,7 +20,14 @@ pub struct Batcher {
 impl Batcher {
     pub fn spawn(db: Arc<DB>) -> Self {
         let (sender, receiver) = mpsc::channel();
-        let worker = thread::spawn(move || Worker { db, receiver }.run());
+        let worker = thread::spawn(move || {
+            Worker {
+                db,
+                receiver,
+                chain_head: None,
+            }
+            .run();
+        });
         Self {
             sender,
             worker: Some(worker),
@@ -33,6 +40,19 @@ impl Batcher {
             .send(Command::Write {
                 cf_name: cf_name.to_owned(),
                 kvs,
+                reply,
+            })
+            .map_err(|error| write_failed(cf_name, error.to_string()))?;
+        wait.recv()
+            .map_err(|error| write_failed(cf_name, error.to_string()))?
+    }
+
+    pub fn delete_batch(&self, cf_name: &str, keys: Vec<Vec<u8>>) -> StorageResult<()> {
+        let (reply, wait) = mpsc::sync_channel(1);
+        self.sender
+            .send(Command::Delete {
+                cf_name: cf_name.to_owned(),
+                keys,
                 reply,
             })
             .map_err(|error| write_failed(cf_name, error.to_string()))?;
@@ -67,6 +87,11 @@ enum Command {
         kvs: Vec<(Vec<u8>, Vec<u8>)>,
         reply: mpsc::SyncSender<StorageResult<()>>,
     },
+    Delete {
+        cf_name: String,
+        keys: Vec<Vec<u8>>,
+        reply: mpsc::SyncSender<StorageResult<()>>,
+    },
     Flush {
         reply: mpsc::SyncSender<StorageResult<()>>,
     },
@@ -78,10 +103,12 @@ enum Command {
 struct Worker {
     db: Arc<DB>,
     receiver: mpsc::Receiver<Command>,
+    /// Newest action log link; read from disk on first use.
+    chain_head: Option<chain::Head>,
 }
 
 impl Worker {
-    fn run(self) {
+    fn run(mut self) {
         loop {
             match self.receiver.recv() {
                 Ok(Command::Write {
@@ -89,8 +116,16 @@ impl Worker {
                     kvs,
                     reply,
                 }) => {
-                    let result = write_batch(&self.db, &cf_name, kvs, "write");
-                    let _ = reply.send(result);
+                    let rows = kvs.into_iter().map(|(key, value)| (key, Some(value)));
+                    let _ = reply.send(self.write(&cf_name, rows.collect()));
+                }
+                Ok(Command::Delete {
+                    cf_name,
+                    keys,
+                    reply,
+                }) => {
+                    let rows = keys.into_iter().map(|key| (key, None));
+                    let _ = reply.send(self.write(&cf_name, rows.collect()));
                 }
                 Ok(Command::Flush { reply }) => {
                     let result = sync_wal(&self.db, "explicit");
@@ -115,6 +150,48 @@ impl Worker {
     }
 }
 
+impl Worker {
+    /// Writes rows, or deletes those without a value, in one durable batch.
+    fn write(&mut self, cf_name: &str, rows: Vec<(Vec<u8>, Option<Vec<u8>>)>) -> StorageResult<()> {
+        if rows.is_empty() {
+            return sync_wal(&self.db, "write");
+        }
+        let cf = self.db.cf_handle(cf_name).ok_or_else(|| {
+            write_failed(
+                cf_name,
+                "column family handle missing while writing batch".to_owned(),
+            )
+        })?;
+        let mut batch = WriteBatch::default();
+        let head = if cf_name == cf::CF_ACTION_LOG {
+            let links = rows
+                .iter()
+                .map(|(key, value)| (key.as_slice(), value.as_deref()));
+            Some(chain::link_rows(
+                &self.db,
+                &mut batch,
+                self.chain_head.clone(),
+                links,
+            )?)
+        } else {
+            None
+        };
+        for (key, value) in rows {
+            match value {
+                Some(value) => batch.put_cf(&cf, key, value),
+                None => batch.delete_cf(&cf, key),
+            }
+        }
+        write_durable(&self.db, batch).map_err(|error| write_failed(cf_name, error.to_string()))?;
+        if head.is_some() {
+            self.chain_head = head;
+        }
+        synapse_telemetry::metrics::counter!(STORAGE_WRITE_BATCH_FLUSHES_TOTAL, "trigger" => "write")
+            .increment(1);
+        Ok(())
+    }
+}
+
 /// Applies a batch and returns once it is synced to the write-ahead log.
 ///
 /// The synced WAL is what makes an acknowledged write survive a crash. Do not
@@ -124,33 +201,6 @@ pub fn write_durable(db: &DB, batch: WriteBatch) -> Result<(), rocksdb::Error> {
     let mut options = WriteOptions::default();
     options.set_sync(true);
     db.write_opt(batch, &options)
-}
-
-fn write_batch(
-    db: &DB,
-    cf_name: &str,
-    kvs: Vec<(Vec<u8>, Vec<u8>)>,
-    trigger: &'static str,
-) -> StorageResult<()> {
-    if kvs.is_empty() {
-        return sync_wal(db, trigger);
-    }
-
-    let cf = db.cf_handle(cf_name).ok_or_else(|| {
-        write_failed(
-            cf_name,
-            "column family handle missing while writing batch".to_owned(),
-        )
-    })?;
-    let mut batch = WriteBatch::default();
-    for (key, value) in kvs {
-        batch.put_cf(&cf, key, value);
-    }
-
-    write_durable(db, batch).map_err(|error| write_failed(cf_name, error.to_string()))?;
-    synapse_telemetry::metrics::counter!(STORAGE_WRITE_BATCH_FLUSHES_TOTAL, "trigger" => trigger)
-        .increment(1);
-    Ok(())
 }
 
 fn sync_wal(db: &DB, trigger: &'static str) -> StorageResult<()> {

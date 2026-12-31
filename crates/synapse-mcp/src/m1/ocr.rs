@@ -89,7 +89,6 @@ pub fn read_text_request_uncached(
     }
 }
 
-#[cfg(windows)]
 pub fn read_text_request_from_bgra(
     request: &ResolvedReadTextRequest,
     captured: &synapse_capture::CapturedBgraBitmap,
@@ -116,7 +115,6 @@ pub fn read_text_request_from_bgra(
     }
 }
 
-#[cfg(windows)]
 pub fn read_text_request_for_captured_bitmap(
     mut request: ResolvedReadTextRequest,
     captured: &synapse_capture::CapturedBgraBitmap,
@@ -164,7 +162,6 @@ pub fn read_text_request_for_captured_bitmap(
 /// `OCR_NO_TEXT` if the bitmap dimensions exceed `i32`; any `WinRT` OCR backend
 /// error from `read_text_from_bgra_bitmap`. A clean pass that finds no glyphs is
 /// a success with `no_text: true` (empty observation), not an error (#1557).
-#[cfg(windows)]
 pub fn ocr_result_from_web_bitmap(
     width: u32,
     height: u32,
@@ -273,7 +270,6 @@ fn validate_ocr_region(region: Rect) -> Result<(), ErrorData> {
     Ok(())
 }
 
-#[cfg(windows)]
 fn target_window_region_capture_source(
     hwnd: i64,
     client_region: Rect,
@@ -299,18 +295,6 @@ fn target_window_region_capture_source(
     })
 }
 
-#[cfg(not(windows))]
-fn target_window_region_capture_source(
-    _hwnd: i64,
-    _window_region: Rect,
-) -> Result<ReadTextCaptureSource, ErrorData> {
-    Err(mcp_error(
-        error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
-        "read_text target-window OCR requires Windows window capture",
-    ))
-}
-
-#[cfg(windows)]
 fn fail_if_minimized_target_needs_window_capture(hwnd: i64) -> Result<(), ErrorData> {
     synapse_capture::validate_hwnd(hwnd).map_err(|error| {
         mcp_error(
@@ -332,14 +316,6 @@ fn fail_if_minimized_target_needs_window_capture(hwnd: i64) -> Result<(), ErrorD
         ));
     }
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn fail_if_minimized_target_needs_window_capture(_hwnd: i64) -> Result<(), ErrorData> {
-    Err(mcp_error(
-        error_codes::OBSERVE_NO_PERCEPTION_AVAILABLE,
-        "read_text target-window OCR requires Windows window capture",
-    ))
 }
 
 pub fn effective_ocr_backend(backend: OcrBackend) -> Result<OcrBackend, ErrorData> {

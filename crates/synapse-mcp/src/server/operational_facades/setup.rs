@@ -529,7 +529,7 @@ fn powershell_launcher_path() -> Result<PathBuf, ErrorData> {
             "platform",
             "setup repair currently requires Windows PowerShell and the Windows daemon host"
                 .to_owned(),
-            "run setup repair on the configured Windows Synapse host",
+            "on Linux run scripts/synapse-linux.sh from the Synapse source folder; it rebuilds, reinstalls and restarts Synapse",
         ))
     }
 }
@@ -687,19 +687,19 @@ fn file_readback(path: PathBuf) -> FileReadback {
 }
 
 fn appdata_path<const N: usize>(parts: [&str; N]) -> PathBuf {
-    env_path("APPDATA", "C:\\Users\\Default\\AppData\\Roaming", parts)
+    host_path(synapse_core::host_dirs::config(), parts)
 }
 
 fn localappdata_path<const N: usize>(parts: [&str; N]) -> PathBuf {
-    env_path("LOCALAPPDATA", "C:\\Users\\Default\\AppData\\Local", parts)
+    host_path(synapse_core::host_dirs::local(), parts)
 }
 
 fn userprofile_path<const N: usize>(parts: [&str; N]) -> PathBuf {
-    env_path("USERPROFILE", "C:\\Users\\Default", parts)
+    host_path(std::env::home_dir(), parts)
 }
 
-fn env_path<const N: usize>(name: &str, fallback: &str, parts: [&str; N]) -> PathBuf {
-    let mut path = PathBuf::from(std::env::var(name).unwrap_or_else(|_| fallback.to_owned()));
+fn host_path<const N: usize>(root: Option<PathBuf>, parts: [&str; N]) -> PathBuf {
+    let mut path = root.unwrap_or_default();
     for part in parts {
         path.push(part);
     }

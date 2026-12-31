@@ -284,7 +284,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_emulate_impl(
         &self,
         session_id: &str,
@@ -551,7 +550,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_emulate_bridge_impl(
         &self,
         session_id: &str,
@@ -890,20 +888,6 @@ impl SynapseService {
             backend_tier_used: "chrome_tabs_extension_debugger".to_owned(),
             required_foreground: false,
         })
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_emulate_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &NormalizedBrowserEmulateParams,
-    ) -> Result<BrowserEmulateResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_emulate is only available on Windows in this build",
-        ))
     }
 }
 

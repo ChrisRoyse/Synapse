@@ -38,11 +38,9 @@ pub(crate) const FOREGROUND_CONTEXT_RESTORE_STABILITY_MS: u64 =
 pub(crate) use click::ForegroundClickPolicy;
 pub use click::{ActClickParams, ActClickPostcondition, ActClickResponse, ActClickTarget};
 pub(crate) use click::{
-    ActClickTierAttempt, CLICK_REASON_NO_OBSERVED_DELTA, CLICK_TIER_FOREGROUND,
-    CLICK_TIER_POSTMESSAGE, act_click_postmessage_with_params, act_click_with_handle_and_lease,
-    attach_click_tier_attempts, click_params_can_route_background_first,
-    click_target_foreground_guard_hwnds, click_target_root_hwnd, click_tier_delivered,
-    click_tier_failed,
+    ActClickTierAttempt, CLICK_REASON_NO_OBSERVED_DELTA, act_click_with_handle_and_lease,
+    attach_click_tier_attempts, click_target_foreground_guard_hwnds, click_target_root_hwnd,
+    click_tier_delivered, click_tier_failed,
 };
 pub use clipboard::{ActClipboardParams, ActClipboardResponse};
 pub(crate) use clipboard::{
@@ -69,8 +67,7 @@ pub(crate) use press::{
 };
 pub use release_all::{ReleaseAllParams, ReleaseAllResponse, release_all_with_handles};
 pub(crate) use scroll::act_scroll_with_handle_and_boundary;
-pub use scroll::{ActScrollParams, ActScrollPoint, ActScrollResponse};
-#[cfg(windows)]
+pub use scroll::{ActScrollElementTarget, ActScrollParams, ActScrollPoint, ActScrollResponse};
 pub(crate) use set_field_text::act_set_field_text_web;
 pub use set_field_text::{
     ActSetFieldTextLocator, ActSetFieldTextParams, ActSetFieldTextResponse,
@@ -901,30 +898,55 @@ fn filetime_ticks(value: windows::Win32::Foundation::FILETIME) -> u64 {
     (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
 }
 
+/// The window may take focus back only if it is still open and still belongs to the
+/// very process that had it.
 #[cfg(not(windows))]
 fn foreground_window_restore_readiness(
-    _hwnd: i64,
-    _expected_pid: u32,
-    _expected_process_started_at_100ns: u64,
+    hwnd: i64,
+    expected_pid: u32,
+    expected_process_started_at_100ns: u64,
 ) -> ForegroundWindowRestoreReadiness {
+    let (actual_pid, identity_read_error) = match synapse_a11y::window_root_identity(hwnd) {
+        Ok(identity) => (Some(identity.pid), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    let actual_process_started_at_100ns = actual_pid.and_then(process_started_at_100ns);
+    let (alive, reason_code) = if actual_pid.is_none() {
+        (false, "prior_foreground_closed")
+    } else if actual_pid != Some(expected_pid)
+        || actual_process_started_at_100ns != Some(expected_process_started_at_100ns)
+    {
+        (false, "prior_foreground_process_changed")
+    } else {
+        (true, "prior_foreground_alive")
+    };
     ForegroundWindowRestoreReadiness {
-        alive: false,
-        reason_code: "foreground_restore_unsupported_platform",
-        actual_pid: None,
-        actual_process_started_at_100ns: None,
+        alive,
+        reason_code,
+        actual_pid,
+        actual_process_started_at_100ns,
         exit_code: None,
         wait_status: None,
         wait_result: None,
-        identity_read_error: None,
+        identity_read_error,
         wait_error: None,
         exit_code_read_error: None,
         handle_close_error: None,
     }
 }
 
+/// Start time in hundredths of a second since boot, which with the process id names one
+/// process. Only ever compared with another reading, so the unit does not matter.
 #[cfg(not(windows))]
-fn process_started_at_100ns(_pid: u32) -> Option<u64> {
-    None
+fn process_started_at_100ns(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name in brackets may hold spaces; the start time is field 22, 20th after it.
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }
 
 pub(crate) fn foreground_input_lease_ttl_for_hold_ms(hold_ms: u32) -> u64 {

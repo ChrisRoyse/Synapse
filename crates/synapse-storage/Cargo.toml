@@ -14,6 +14,7 @@ rocksdb = { workspace = true, features = ["lz4", "zstd", "multi-threaded-cf"] }
 fs2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 synapse-core = { version = "0.1.0", path = "../synapse-core" }
 synapse-telemetry = { version = "0.1.0", path = "../synapse-telemetry" }
 thiserror.workspace = true

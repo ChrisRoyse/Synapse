@@ -205,6 +205,17 @@ pub fn install_operator_hotkey(
         set_operator_hotkey_status(OperatorHotkeyStatus::DisabledByEnv);
         return Ok(None);
     }
+    // A Linux server without a display has no keyboard for the key to be on, and no
+    // window or pointer input that would need stopping.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_none() {
+        tracing::warn!(
+            code = "SAFETY_OPERATOR_HOTKEY_NO_DISPLAY",
+            "no emergency-stop key: DISPLAY is not set, so this Synapse has no desktop"
+        );
+        set_operator_hotkey_status(OperatorHotkeyStatus::Unavailable);
+        return Ok(None);
+    }
     let m3_state = service.m3_state_handle();
     let runtime = Handle::current();
     match synapse_action::install_operator_hotkey(move |operator_panic_token| {

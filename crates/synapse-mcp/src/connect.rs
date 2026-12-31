@@ -1494,11 +1494,8 @@ fn setup_maintenance_lock_path() -> Option<std::path::PathBuf> {
     std::env::var_os("SYNAPSE_SETUP_MAINTENANCE_LOCK")
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("LOCALAPPDATA").map(|dir| {
-                std::path::PathBuf::from(dir)
-                    .join("synapse")
-                    .join("setup-maintenance.lock.json")
-            })
+            synapse_core::host_dirs::local()
+                .map(|dir| dir.join("synapse").join("setup-maintenance.lock.json"))
         })
 }
 

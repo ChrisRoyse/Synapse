@@ -457,7 +457,6 @@ struct TabText {
     truncated: bool,
 }
 
-#[cfg(windows)]
 async fn read_tab_text(window_hwnd: i64, cdp_target_id: &str) -> Result<TabText, ErrorData> {
     if !cdp_target_id.starts_with("chrome-tab:") {
         let endpoint = synapse_a11y::endpoint_for_window(window_hwnd).ok_or_else(|| {
@@ -516,14 +515,6 @@ async fn read_tab_text(window_hwnd: i64, cdp_target_id: &str) -> Result<TabText,
         text: page.text,
         truncated: page.next_offset.is_some(),
     })
-}
-
-#[cfg(not(windows))]
-async fn read_tab_text(_window_hwnd: i64, _cdp_target_id: &str) -> Result<TabText, ErrorData> {
-    Err(mcp_error(
-        error_codes::A11Y_NOT_AVAILABLE,
-        "settle is only available on Windows in this build",
-    ))
 }
 
 /// `button "Save"`, `textbox "Name" = "Ada"`; nothing for unnamed layout elements.

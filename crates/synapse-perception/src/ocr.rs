@@ -96,8 +96,8 @@ pub fn read_text_from_software_bitmap(
     platform::read_text_from_software_bitmap(region, bitmap)
 }
 
-#[cfg(windows)]
-/// Runs `WinRT` OCR over caller-provided BGRA screen-region bytes.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+/// Reads text from caller-provided BGRA screen-region bytes.
 ///
 /// # Errors
 ///
@@ -119,186 +119,138 @@ pub fn read_text_from_bgra_bitmap(
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
     use std::{
-        path::{Path, PathBuf},
-        process::Command,
+        io::{Cursor, Write as _},
+        process::{Command, Stdio},
     };
 
-    use serde::Deserialize;
+    use image::{ImageFormat, RgbImage};
     use synapse_core::Rect;
 
     use super::{PerceptionError, PerceptionResult, TextRegion, TextRegionConfidenceSource};
 
-    #[derive(Debug, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct HostOcrWord {
-        text: String,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        confidence: f32,
-        #[serde(default)]
-        confidence_source: TextRegionConfidenceSource,
-    }
-
-    #[derive(Debug, Deserialize)]
-    #[serde(untagged)]
-    enum HostOcrPayload {
-        Words(Vec<HostOcrWord>),
-        Word(HostOcrWord),
-    }
-
-    const POWERSHELL_CANDIDATES: &[&str] = &[
-        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-        "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
-        "powershell.exe",
-        "pwsh.exe",
-    ];
+    /// Tesseract reads small screen text far better at twice its size.
+    const ENLARGE: u32 = 2;
+    /// Tesseract's table marks a word, as opposed to a line or block, with this level.
+    const WORD_LEVEL: &str = "5";
 
     pub fn read_text(region: Rect) -> PerceptionResult<Vec<TextRegion>> {
-        let powershell = powershell_path()?;
-        let script = host_ocr_script(region);
-        let output = Command::new(&powershell)
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(script)
-            .output()
-            .map_err(|err| backend_unavailable(format!("host OCR command failed: {err}")))?;
+        let shot = synapse_capture::screen_region_to_bgra_bitmap(region)
+            .map_err(|error| unavailable(error.to_string()))?;
+        read_text_from_bgra_bitmap(region, shot.width, shot.height, &shot.bytes)
+    }
 
+    pub fn read_text_from_bgra_bitmap(
+        region: Rect,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+    ) -> PerceptionResult<Vec<TextRegion>> {
+        let table = recognize(png(width, height, bytes)?)?;
+        let words = table
+            .lines()
+            .filter_map(|line| word(line, region))
+            .collect::<Vec<_>>();
+        if words.is_empty() {
+            Err(PerceptionError::OcrNoText { region })
+        } else {
+            Ok(words)
+        }
+    }
+
+    fn png(width: u32, height: u32, bgra: &[u8]) -> PerceptionResult<Vec<u8>> {
+        let rgb = bgra
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0]])
+            .collect();
+        let image = RgbImage::from_raw(width, height, rgb).ok_or_else(|| {
+            unavailable(format!(
+                "{} bytes do not make a {width}x{height} picture",
+                bgra.len()
+            ))
+        })?;
+        let image = image::imageops::resize(
+            &image,
+            width * ENLARGE,
+            height * ENLARGE,
+            image::imageops::FilterType::CatmullRom,
+        );
+        let mut png = Cursor::new(Vec::new());
+        image
+            .write_to(&mut png, ImageFormat::Png)
+            .map_err(|error| unavailable(format!("picture for tesseract: {error}")))?;
+        Ok(png.into_inner())
+    }
+
+    fn recognize(png: Vec<u8>) -> PerceptionResult<String> {
+        // 11 = find text anywhere, in no particular layout, as on a screen.
+        let mut tesseract = Command::new("tesseract")
+            .args(["-", "-", "--psm", "11", "tsv"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                unavailable(format!(
+                    "reading text from pictures on Linux needs the tesseract program ({error}); install it, for example: sudo apt install tesseract-ocr"
+                ))
+            })?;
+        let input = tesseract.stdin.take();
+        // Written from another thread, so neither side waits on a full pipe.
+        let writer = std::thread::spawn(move || input.map(|mut input| input.write_all(&png)));
+        let output = tesseract
+            .wait_with_output()
+            .map_err(|error| unavailable(format!("tesseract: {error}")))?;
+        let _ = writer.join();
         if !output.status.success() {
-            return Err(backend_unavailable(format!(
-                "host OCR exited with status {:?}: {}",
-                output.status.code(),
+            return Err(unavailable(format!(
+                "tesseract ended with {}: {}",
+                output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
 
-        let stdout = String::from_utf8(output.stdout)
-            .map_err(|err| backend_unavailable(format!("host OCR stdout was not UTF-8: {err}")))?;
-        let trimmed = stdout.trim();
-        if trimmed.is_empty() || trimmed == "[]" {
-            return Err(PerceptionError::OcrNoText { region });
-        }
-        let payload: HostOcrPayload = serde_json::from_str(trimmed)
-            .map_err(|err| backend_unavailable(format!("host OCR JSON parse failed: {err}")))?;
-        let words = match payload {
-            HostOcrPayload::Words(words) => words,
-            HostOcrPayload::Word(word) => vec![word],
+    /// One table line: level, five position numbers, left, top, width, height,
+    /// confidence in percent, text.
+    fn word(line: &str, region: Rect) -> Option<TextRegion> {
+        let columns = line.split('\t').collect::<Vec<_>>();
+        let [
+            WORD_LEVEL,
+            _,
+            _,
+            _,
+            _,
+            _,
+            left,
+            top,
+            width,
+            height,
+            confidence,
+            text,
+        ] = columns.as_slice()
+        else {
+            return None;
         };
-        if words.is_empty() {
-            return Err(PerceptionError::OcrNoText { region });
-        }
-        let regions = words
-            .into_iter()
-            .filter(|word| !word.text.trim().is_empty())
-            .map(|word| TextRegion {
-                text: word.text,
-                bbox: Rect {
-                    x: region.x.saturating_add(word.x),
-                    y: region.y.saturating_add(word.y),
-                    w: word.w,
-                    h: word.h,
-                },
-                confidence: word.confidence,
-                confidence_source: word.confidence_source,
-            })
-            .collect::<Vec<_>>();
-        if regions.is_empty() {
-            Err(PerceptionError::OcrNoText { region })
-        } else {
-            Ok(regions)
-        }
+        let scale = i32::try_from(ENLARGE).ok()?;
+        let number = |text: &str| Some(text.parse::<i32>().ok()? / scale);
+        let text = text.trim();
+        (!text.is_empty()).then_some(TextRegion {
+            text: text.to_owned(),
+            bbox: Rect {
+                x: region.x.saturating_add(number(left)?),
+                y: region.y.saturating_add(number(top)?),
+                w: number(width)?,
+                h: number(height)?,
+            },
+            confidence: confidence.parse::<f32>().ok()?.clamp(0.0, 100.0) / 100.0,
+            confidence_source: TextRegionConfidenceSource::Engine,
+        })
     }
 
-    fn powershell_path() -> PerceptionResult<PathBuf> {
-        POWERSHELL_CANDIDATES
-            .iter()
-            .map(Path::new)
-            .find(|path| path.exists())
-            .map(Path::to_path_buf)
-            .ok_or_else(|| {
-                backend_unavailable(
-                    "host Windows PowerShell executable was not found under /mnt/c or PATH"
-                        .to_owned(),
-                )
-            })
-    }
-
-    const fn backend_unavailable(detail: String) -> PerceptionError {
+    const fn unavailable(detail: String) -> PerceptionError {
         PerceptionError::OcrBackendUnavailable { detail }
     }
-
-    fn host_ocr_script(region: Rect) -> String {
-        format!(
-            "$x = {}\n$y = {}\n$w = {}\n$h = {}\n{}",
-            region.x, region.y, region.w, region.h, HOST_OCR_SCRIPT_BODY
-        )
-    }
-
-    const HOST_OCR_SCRIPT_BODY: &str = r"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-$null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType = WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
-$null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType = WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and
-    $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-})[0]
-function Await($op, $type) {
-    $asTask = $asTaskGeneric.MakeGenericMethod($type)
-    $task = $asTask.Invoke($null, @($op))
-    $task.Wait() | Out-Null
-    $task.Result
-}
-$dir = Join-Path $env:TEMP 'synapse-ocr'
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$path = Join-Path $dir ('ocr-{0}-{1}.png' -f $PID, [Guid]::NewGuid().ToString('N'))
-$bitmap = $null
-$graphics = $null
-try {
-    $bitmap = New-Object System.Drawing.Bitmap($w, $h)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.CopyFromScreen($x, $y, 0, 0, $bitmap.Size)
-    $bitmap.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
-    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-    $stream = Await ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $softwareBitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    if ($null -eq $engine) {
-        throw 'Windows.Media.Ocr returned no recognizer for the user profile languages'
-    }
-    $result = Await ($engine.RecognizeAsync($softwareBitmap)) ([Windows.Media.Ocr.OcrResult])
-    $rows = @()
-    foreach ($line in $result.Lines) {
-        foreach ($word in $line.Words) {
-            $rect = $word.BoundingRect
-            $rows += [pscustomobject]@{
-                text = [string]$word.Text
-                x = [int][Math]::Round($rect.X)
-                y = [int][Math]::Round($rect.Y)
-                w = [int][Math]::Round($rect.Width)
-                h = [int][Math]::Round($rect.Height)
-                confidence = 0.0
-                confidence_source = 'unsupported'
-            }
-        }
-    }
-    if ($rows.Count -eq 0) {
-        '[]'
-    } else {
-        $rows | ConvertTo-Json -Compress
-    }
-} finally {
-    if ($null -ne $graphics) { $graphics.Dispose() }
-    if ($null -ne $bitmap) { $bitmap.Dispose() }
-    Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
-}
-";
 }
 
 #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]

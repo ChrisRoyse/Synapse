@@ -630,6 +630,7 @@ fn supports_chronological_eviction(cf_name: &str) -> bool {
         cf_name,
         crate::cf::CF_EVENTS
             | crate::cf::CF_ACTION_LOG
+            | crate::cf::CF_ACTION_CHAIN
             | crate::cf::CF_TIMELINE
             | crate::cf::CF_EPISODES
             | crate::cf::CF_AGENT_EVENTS

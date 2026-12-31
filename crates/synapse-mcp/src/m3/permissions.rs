@@ -224,8 +224,8 @@ pub fn normalize_replay_path(
 
 #[must_use]
 pub fn replay_root() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+    synapse_core::host_dirs::local()
+        .unwrap_or_else(std::env::temp_dir)
         .join("synapse")
         .join("replays")
 }

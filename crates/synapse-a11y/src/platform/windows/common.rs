@@ -21,13 +21,17 @@ use windows::Win32::{
     System::{
         Com::{
             APTTYPE, APTTYPE_MAINSTA, APTTYPE_MTA, APTTYPE_NA, APTTYPE_STA, APTTYPEQUALIFIER,
-            COINIT_MULTITHREADED, CoGetApartmentType, CoInitializeEx, CoUninitialize,
+            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoGetApartmentType, CoInitializeEx,
+            CoUninitialize,
         },
         Threading::GetCurrentThreadId,
     },
-    UI::WindowsAndMessaging::EnumThreadWindows,
+    UI::{
+        Accessibility::{CUIAutomation8, IUIAutomation, IUIAutomation2},
+        WindowsAndMessaging::EnumThreadWindows,
+    },
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, Interface as _};
 
 use crate::{
     A11yError, A11yResult, ComApartmentKind, ElementSearchScope, UiaWorkerReadback,
@@ -127,6 +131,18 @@ fn start_worker() -> A11yResult<UiaWorker> {
     Ok(UiaWorker { tx })
 }
 
+/// By default Windows focuses an element before acting on it, which brings its window in
+/// front of the user's. `AutoSetFocus` turns that off.
+fn new_automation() -> uiautomation::Result<UIAutomation> {
+    let automation: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL) }?;
+    unsafe {
+        automation
+            .cast::<IUIAutomation2>()?
+            .SetAutoSetFocus(false)?;
+    }
+    Ok(automation.into())
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn uia_worker_thread(
     rx: mpsc::Receiver<UiaJob>,
@@ -140,7 +156,7 @@ fn uia_worker_thread(
         return;
     }
 
-    match UIAutomation::new_direct().map_err(map_uia_error) {
+    match new_automation().map_err(map_uia_error) {
         Ok(automation) => {
             let _ = ready.send(Ok(read_current_worker_state()));
             while let Ok(job) = rx.recv() {

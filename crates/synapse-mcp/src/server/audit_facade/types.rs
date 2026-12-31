@@ -15,6 +15,7 @@ use super::{
 #[serde(rename_all = "snake_case")]
 pub enum AuditOperation {
     CommandQuery,
+    VerifyLog,
     LifecycleEvents,
     LifecycleExits,
     ProfileIntelligence,
@@ -25,6 +26,7 @@ impl AuditOperation {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::CommandQuery => "command_query",
+            Self::VerifyLog => "verify_log",
             Self::LifecycleEvents => "lifecycle_events",
             Self::LifecycleExits => "lifecycle_exits",
             Self::ProfileIntelligence => "profile_intelligence",
@@ -35,6 +37,7 @@ impl AuditOperation {
     pub(super) fn parse(raw: &str) -> Result<Self, ErrorData> {
         match raw {
             "command_query" => Ok(Self::CommandQuery),
+            "verify_log" => Ok(Self::VerifyLog),
             "lifecycle_events" => Ok(Self::LifecycleEvents),
             "lifecycle_exits" => Ok(Self::LifecycleExits),
             "profile_intelligence" => Ok(Self::ProfileIntelligence),
@@ -44,6 +47,7 @@ impl AuditOperation {
                 other,
                 &[
                     "command_query",
+                    "verify_log",
                     "lifecycle_events",
                     "lifecycle_exits",
                     "profile_intelligence",
@@ -63,6 +67,8 @@ pub struct AuditParams {
     #[serde(default)]
     pub command_query: Option<AuditCommandQueryParams>,
     #[serde(default)]
+    pub verify_log: Option<AuditVerifyLogParams>,
+    #[serde(default)]
     pub lifecycle_events: Option<AuditLifecycleTailParams>,
     #[serde(default)]
     pub lifecycle_exits: Option<AuditLifecycleTailParams>,
@@ -77,12 +83,22 @@ fn audit_operation_schema(_: &mut SchemaGenerator) -> Schema {
         "type": "string",
         "enum": [
             "command_query",
+            "verify_log",
             "lifecycle_events",
             "lifecycle_exits",
             "profile_intelligence",
             "export_bundle"
         ]
     })
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AuditVerifyLogParams {
+    /// Head hash from an earlier check, kept outside Synapse. The check fails if
+    /// the log no longer contains it, which exposes a log rebuilt from scratch.
+    #[serde(default)]
+    pub known_head_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -149,6 +165,9 @@ pub struct AuditResponse {
     pub readback_source_of_truth: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_query: Option<AuditCommandQueryResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<serde_json::Value>")]
+    pub verify_log: Option<synapse_storage::ChainReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lifecycle_events: Option<AuditLifecycleTailResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]

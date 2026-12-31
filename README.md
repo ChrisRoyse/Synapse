@@ -6,13 +6,13 @@
 
 <p align="center">
   <strong>Turn opportunity into a numbers game.</strong><br>
-  Give any AI model a real body on your Windows PC — so it can find, chase, and win
+  Give any AI model a real body on your Windows or Linux PC — so it can find, chase, and win
   opportunities around the clock while you keep your mouse.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/status-live-22c55e?style=for-the-badge" alt="Status: Live">
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%7C%20Linux-0078D6?style=for-the-badge" alt="Windows and Linux">
   <img src="https://img.shields.io/badge/built%20with-Rust-CE412B?style=for-the-badge&logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/protocol-MCP-7C3AED?style=for-the-badge" alt="MCP">
   <img src="https://img.shields.io/badge/MCP%20tools-26-0ea5e9?style=for-the-badge" alt="26 MCP tools">
@@ -125,7 +125,7 @@ screen, *move* your mouse, *press* a key, or *stay at it* for hours. Synapse is 
 missing body: a fast, local **Rust** server that speaks the
 [Model Context Protocol](https://modelcontextprotocol.io) and plugs straight into
 **Claude Code, Codex, and the Claude Desktop app**, giving the connected model a real,
-low-latency interface to your Windows machine. And not just *one* model — a whole
+low-latency interface to your Windows or Linux machine. And not just *one* model — a whole
 **team of agents** can share the same PC through one Synapse daemon, each in its own
 isolated session, while you keep working.
 
@@ -134,9 +134,9 @@ isolated session, while you keep working.
 </p>
 
 Everything runs **on your machine**. No screen-scraping cloud service, no remote agent,
-no data leaving your PC. Synapse is Windows-native to the metal: Win32 `SendInput`, UI
-Automation, Windows Graphics Capture / DXGI, optional debug-gated WASAPI audio capture,
-and local process control.
+no data leaving your PC. Synapse talks to the system directly: on Windows through Win32
+`SendInput`, UI Automation, Windows Graphics Capture / DXGI and optional debug-gated WASAPI
+audio capture; on Linux through X11 and AT-SPI, the desktop's accessibility bus.
 
 ---
 
@@ -316,6 +316,11 @@ better profile distributed → more evidence.*
   loopback-only by default).
 - Synapse does not record your activity. **`privacy`** (`operation=purge`) deletes activity
   history that older versions stored.
+- The action log is linked: `audit operation=verify_log` tells whether any row was changed,
+  removed or slipped in. Keep a head hash elsewhere to also catch a rebuilt log.
+- `shell` can report which files a command changed, and mark changes outside the files it
+  was meant to touch.
+- `steps` says so when a wait proves nothing because its condition was already true.
 - Text read from windows and pages is checked for prompt injection, and suspicious passages
   are flagged to the agent.
 - Sensitive fields are **hash-redacted** before they're ever persisted — raw clipboard text,
@@ -368,8 +373,8 @@ flowchart LR
 
 ## Install
 
-Open Claude Code, Codex, or any coding agent **on the Windows machine you want Synapse to
-control**, and paste this:
+On **Linux**, see [Linux](#linux) below. On **Windows**, open Claude Code, Codex, or any
+coding agent on the machine you want Synapse to control, and paste this:
 
 ```text
 Install Synapse for me and wire it into my AI tools.
@@ -443,6 +448,34 @@ Windows Codex launchers also get a Synapse token loader so new Codex processes d
 on a stale parent environment. Claude Desktop on Windows uses the `connect` bridge because it
 is stdio-only. WSL clients must not launch the Windows `.exe` bridge directly.
 Re-run any time to update; `-Remove` (PowerShell) uninstalls the daemon task.
+
+### Linux
+
+```bash
+git clone https://github.com/ChrisRoyse/Synapse.git && cd Synapse
+./scripts/synapse-linux.sh
+```
+
+This builds Synapse, installs it to `~/.local/bin`, starts it as a systemd user service,
+prepares the Chrome extension and connects Claude Code and Codex. Run it again to update;
+`--remove` uninstalls and keeps your data. It ends with the one step Chrome reserves for
+you: loading the extension folder in `chrome://extensions`.
+
+Run it inside your desktop session. You need a stable Rust toolchain, clang, `curl` and
+`python3`; `at-spi2-core` to operate desktop programs (most desktops have it) and
+`tesseract-ocr` for `read_text`.
+
+| | Linux with X11 | Linux with Wayland | Linux without a screen |
+|---|---|---|---|
+| Chrome tabs: read, click, type, scroll, screenshot, in the background | yes | yes | yes, headless Chrome |
+| Shell, jobs, processes, storage, action log | yes | yes | yes |
+| Desktop programs: read, click, fill in, scroll, screenshot, OCR, in the background | yes | programs running through XWayland | no |
+| Emergency-stop key | yes | unreliable; log in to an X11 session for it | no |
+
+Different from Windows: Linux programs accept keys only from the real keyboard, so an agent
+can press keys in a desktop program only after it was allowed to bring that window to the
+front. Filling in fields and clicking controls work in the background. Audio, gamepads and
+hidden desktops are Windows-only.
 
 ### Build it yourself
 
@@ -601,9 +634,9 @@ always backed by evidence.
 |---|---|
 | Language / runtime | **Rust** (edition 2024), `tokio` |
 | Protocol | **MCP** via `rmcp` — stdio + streamable HTTP/SSE, one shared daemon, per-session state |
-| Perception | Windows UI Automation, Windows Graphics Capture / DXGI duplication, WinRT OCR |
+| Perception | Windows: UI Automation, Windows Graphics Capture / DXGI duplication, WinRT OCR. Linux: AT-SPI, X11, Tesseract |
 | Browser | **Chrome DevTools Protocol** — DOM/AX-tree perception, background tabs, page input; bundled extension bridge for normal profiles |
-| Action | Win32 `SendInput` (`enigo`), UIA control patterns, CDP input, verified readback |
+| Action | Windows: Win32 `SendInput`, UIA control patterns. Linux: X11 test input, AT-SPI actions. CDP input and verified readback on both |
 | Multi-agent | Per-session targets & clipboards, target-claim ownership |
 | Learning | App profile quality from audit |
 | Audio | Debug-gated WASAPI loopback; Whisper STT requires `--enable-audio` plus a side-loaded verified model |

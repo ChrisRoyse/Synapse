@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Synapse installer — WSL entry point.
+# Synapse installer — WSL entry point. On native Linux it hands over to
+# synapse-linux.sh, which installs the Linux daemon.
 #
-# Synapse's controlling body is ALWAYS the Windows-native synapse-mcp.exe HTTP
+# In WSL, Synapse's controlling body is ALWAYS the Windows-native synapse-mcp.exe HTTP
 # daemon (only Windows has real SendInput / UI Automation / WGC capture; it
 # drives Windows windows AND WSLg GUI windows, and reaches WSL CLIs via wsl.exe).
 # Installing "in WSL" therefore means: build + run that Windows daemon through
@@ -30,8 +31,11 @@ BIND="127.0.0.1:7700"
 
 # --- 1. Environment checks --------------------------------------------------
 say "Checking environment"
-grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null \
-  || die "Not running under WSL. On native Windows run scripts/synapse-setup.ps1 in PowerShell instead."
+if ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
+  [ "$(uname -s)" = Linux ] \
+    || die "Not running under WSL. On native Windows run scripts/synapse-setup.ps1 in PowerShell instead."
+  exec "$REPO_ROOT/scripts/synapse-linux.sh" "$@"
+fi
 
 CMD="/mnt/c/Windows/System32/cmd.exe"
 PWSH="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"

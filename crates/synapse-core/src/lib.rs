@@ -1,6 +1,7 @@
 pub mod defaults;
 pub mod error_codes;
 pub mod filter;
+pub mod host_dirs;
 pub mod retention;
 pub mod types;
 pub mod win32_hwnd;

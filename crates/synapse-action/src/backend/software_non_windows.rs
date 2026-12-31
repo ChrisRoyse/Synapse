@@ -6,6 +6,10 @@ use synapse_core::{
 use crate::{ActionBackend, ActionError, EmitState};
 
 #[cfg(all(unix, not(target_os = "macos")))]
+#[path = "software/delivery_guard.rs"]
+mod delivery_guard;
+
+#[cfg(all(unix, not(target_os = "macos")))]
 mod linux {
     use std::{
         thread,
@@ -20,6 +24,7 @@ mod linux {
     use super::{
         Action, ActionBackend, ActionError, AimTarget, ButtonAction, ComboInput, EmitState, Key,
         KeyCode, KeystrokeDynamics, MouseButton, MouseTarget, Point,
+        delivery_guard::{self, PointerDelivery},
     };
 
     #[derive(Debug, Default)]
@@ -66,6 +71,8 @@ mod linux {
         #[tracing::instrument(skip_all, fields(backend = "software_linux_x11"))]
         fn execute(&self, action: &Action, state: &mut EmitState) -> Result<(), ActionError> {
             crate::validate_action(action)?;
+            // Every press below first checks that the window it is meant for is in front.
+            let _delivery_scope = delivery_guard::enter_scope(state.delivery_target().cloned());
             match action {
                 Action::KeyPress { key, hold_ms, .. } => press_key(key, *hold_ms, state),
                 Action::KeyDown { key, .. } => key_down(key, state),
@@ -161,6 +168,7 @@ mod linux {
         let mut enigo = enigo()?;
         for event in crate::sample_typing_schedule(text, dynamics, None) {
             sleep_ms(event.iki_ms_before);
+            delivery_guard::ensure_keyboard_press("text character")?;
             enigo
                 .key(EnigoKey::Unicode(event.r#char), Direction::Click)
                 .map_err(enigo_error("emit text character"))?;
@@ -191,6 +199,7 @@ mod linux {
             return Ok(());
         }
         let mut enigo = enigo()?;
+        delivery_guard::ensure_pointer(PointerDelivery::Move, "relative mouse move")?;
         enigo
             .move_mouse(x, y, Coordinate::Rel)
             .map_err(enigo_error("emit relative mouse move"))
@@ -204,6 +213,9 @@ mod linux {
     ) -> Result<(), ActionError> {
         let mut enigo = enigo()?;
         let button = enigo_button(button);
+        if !matches!(action, ButtonAction::Up) {
+            delivery_guard::ensure_pointer(PointerDelivery::Press, "mouse button")?;
+        }
         match action {
             ButtonAction::Down => {
                 enigo
@@ -252,13 +264,18 @@ mod linux {
         }
         let mut enigo = enigo()?;
         if let Some(point) = at {
+            delivery_guard::ensure_pointer(PointerDelivery::Move, "move before scroll")?;
             enigo
                 .move_mouse(point.x, point.y, Coordinate::Abs)
                 .map_err(enigo_error("move before scroll"))?;
         }
+        if dy != 0 || dx != 0 {
+            delivery_guard::ensure_pointer(PointerDelivery::Press, "mouse wheel")?;
+        }
         if dy != 0 {
             enigo
-                .scroll(dy, Axis::Vertical)
+                // A Windows wheel counts upwards, X11 downwards.
+                .scroll(-dy, Axis::Vertical)
                 .map_err(enigo_error("emit vertical scroll"))?;
         }
         if dx != 0 {
@@ -365,6 +382,7 @@ mod linux {
         };
         let pause = pause_per_sample(duration_ms, samples.len());
         for sample in samples {
+            delivery_guard::ensure_pointer(PointerDelivery::Move, "mouse move")?;
             enigo
                 .move_mouse(sample.x, sample.y, Coordinate::Abs)
                 .map_err(enigo_error("emit absolute mouse move"))?;
@@ -376,6 +394,9 @@ mod linux {
     }
 
     fn emit_key(enigo: &mut Enigo, key: &Key, direction: Direction) -> Result<(), ActionError> {
+        if direction != Direction::Release {
+            delivery_guard::ensure_keyboard_press("key press")?;
+        }
         if key.use_scancode {
             let KeyCode::HidCode { value } = &key.code else {
                 return Err(unsupported_key(key));

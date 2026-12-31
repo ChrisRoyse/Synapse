@@ -24,6 +24,11 @@ tracing.workspace = true
 uiautomation.workspace = true
 windows.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2"
+x11rb = { workspace = true, features = ["screensaver"] }
+zbus = "5"
+
 [lints.rust]
 unsafe_code = "allow"
 unused = { level = "warn", priority = -1 }

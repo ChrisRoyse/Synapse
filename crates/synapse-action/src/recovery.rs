@@ -162,8 +162,8 @@ fn derive_recovery_file_path(db_path: Option<&Path>) -> PathBuf {
     if let Some(path) = env::var_os(DB_ENV).map(PathBuf::from) {
         return path.join(RECOVERY_FILE_NAME);
     }
-    env::var_os("LOCALAPPDATA")
-        .map_or_else(env::temp_dir, PathBuf::from)
+    synapse_core::host_dirs::local()
+        .unwrap_or_else(env::temp_dir)
         .join("synapse")
         .join(RECOVERY_FILE_NAME)
 }

@@ -105,11 +105,11 @@ impl WinEventSubscription {
         timeout: Duration,
         reason: &'static str,
     ) -> WinEventSubscriptionShutdownReport {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.inner.shutdown_checked(timeout, reason)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = self;
             let _ = timeout;
@@ -334,11 +334,11 @@ pub fn subscribe_win_events(sender: AccessibleEventSender) -> A11yResult<WinEven
 /// cannot disappear merely because no `JoinHandle` was created.
 #[must_use]
 pub fn retained_win_event_owner_count() -> usize {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         platform::retained_live_owner_count()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         0
     }

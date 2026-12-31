@@ -294,31 +294,19 @@ fn first_open_port(_pid: u32, ports: &[u16]) -> Result<Option<u16>, String> {
 /// candidate debug ports (launched-port registry first, then defaults), and
 /// returns the first reachable `http://127.0.0.1:<port>`. `None` if the window
 /// is gone, not a Chromium browser, or has no reachable debug port.
-#[cfg(windows)]
+/// On Linux `SYNAPSE_CDP_ENDPOINT` can name a browser on another machine or in a
+/// container, which has no process here to look up.
 #[must_use]
 pub fn endpoint_for_window(hwnd: i64) -> Option<String> {
-    let context = crate::foreground_context(hwnd).ok()?;
-    let ports = candidate_ports_for_pid(context.pid);
-    probe_chromium_cdp_blocking(&context.process_name, context.pid, &ports).endpoint
-}
-
-/// A Linux host has no browser windows to look up, so every window id means the one
-/// browser of this host: `SYNAPSE_CDP_ENDPOINT`, or the first configured port that answers.
-#[cfg(not(windows))]
-#[must_use]
-pub fn endpoint_for_window(_hwnd: i64) -> Option<String> {
+    #[cfg(target_os = "linux")]
     if let Ok(endpoint) = std::env::var("SYNAPSE_CDP_ENDPOINT")
         && !endpoint.trim().is_empty()
     {
         return Some(endpoint.trim().to_owned());
     }
-    match first_open_port(0, &configured_ports()) {
-        Ok(port) => port.map(endpoint_for_port),
-        Err(detail) => {
-            tracing::error!(code = "A11Y_CDP_PORT_LOOKUP_FAILED", detail = %detail);
-            None
-        }
-    }
+    let context = crate::foreground_context(hwnd).ok()?;
+    let ports = candidate_ports_for_pid(context.pid);
+    probe_chromium_cdp_blocking(&context.process_name, context.pid, &ports).endpoint
 }
 
 #[derive(Debug)]

@@ -159,7 +159,7 @@ async fn post_key_sequence_impl(
     _boundary: crate::m2::OperatorPanicActionBoundary,
 ) -> Result<HwndKeyboardTargetState, ErrorData> {
     Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-        detail: "act_press PostMessage keyboard tier is only available on Windows".to_owned(),
+        detail: "Linux programs take keys only while they are in front; in the background use click, set_field, append_text or set_selection on an element, or operation=foreground to bring the window forward".to_owned(),
     }))
 }
 
@@ -173,7 +173,7 @@ fn hwnd_keyboard_target_state_impl(
     _root_hwnd: i64,
 ) -> Result<HwndKeyboardTargetState, ActionError> {
     Err(ActionError::BackendUnavailable {
-        detail: "act_press PostMessage keyboard tier is only available on Windows".to_owned(),
+        detail: "Linux programs take keys only while they are in front; in the background use click, set_field, append_text or set_selection on an element, or operation=foreground to bring the window forward".to_owned(),
     })
 }
 

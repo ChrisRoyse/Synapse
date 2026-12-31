@@ -28,5 +28,7 @@ pub use template_match::{
     extract_template_counter_from_frame, extract_template_counter_from_region,
 };
 
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+pub use ocr::read_text_from_bgra_bitmap;
 #[cfg(windows)]
-pub use ocr::{read_text_from_bgra_bitmap, read_text_from_software_bitmap};
+pub use ocr::read_text_from_software_bitmap;

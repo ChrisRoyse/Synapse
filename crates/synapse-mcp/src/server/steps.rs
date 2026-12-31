@@ -28,6 +28,9 @@ use super::{
 
 pub(super) const STEPS_TOOL: &str = "steps";
 const MAX_STEPS: usize = 50;
+const BROWSER_WAIT_TOOL: &str = "browser_wait";
+/// Long enough for one look at the page, short enough not to be noticed.
+const PROBE_TIMEOUT_MS: u64 = 60;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +87,10 @@ pub struct StepResult {
     pub error: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<SettleReport>,
+    /// This wait's condition already held before the step in front of it ran, so its
+    /// success says nothing about whether that step worked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub true_before: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -101,7 +108,7 @@ pub struct StepsResponse {
 #[tool_router(router = steps_tool_router, vis = "pub(super)")]
 impl SynapseService {
     #[tool(
-        description = "Run up to 50 tool calls in one request, in order, stopping at the first failure. Each step is {tool, arguments} using any other public tool exactly as you would call it alone, so browser, desktop, shell and read steps can be mixed. A step fails if the tool returns an error, reports ok=false, a wait condition was not met or timed out, or a shell command exits non-zero. Later steps are then reported as skipped and never run. All steps are checked for unknown or nested tools before the first one runs. Set omit_result on steps whose output you do not need. Set settle on a step to wait until its tab or window stops changing and get back what the step changed."
+        description = "Run up to 50 tool calls in one request, in order, stopping at the first failure. Each step is {tool, arguments} using any other public tool exactly as you would call it alone, so browser, desktop, shell and read steps can be mixed. A step fails if the tool returns an error, reports ok=false, a wait condition was not met or timed out, or a shell command exits non-zero. Later steps are then reported as skipped and never run. All steps are checked for unknown or nested tools before the first one runs. Set omit_result on steps whose output you do not need. A browser_wait whose condition was already true before the step in front of it is marked true_before: it proves nothing about that step. Set settle on a step to wait until its tab or window stops changing and get back what the step changed."
     )]
     pub async fn steps(
         &self,
@@ -120,7 +127,8 @@ impl SynapseService {
         );
         let mut results = Vec::with_capacity(steps.len());
         let mut stopped_at = None;
-        for (index, step) in steps.into_iter().enumerate() {
+        let mut true_before = false;
+        for (index, step) in steps.iter().cloned().enumerate() {
             if stopped_at.is_some() {
                 results.push(StepResult {
                     index,
@@ -130,8 +138,20 @@ impl SynapseService {
                     result: None,
                     error: None,
                     settle: None,
+                    true_before: false,
                 });
                 continue;
+            }
+            let wait_already_true = std::mem::take(&mut true_before);
+            if let Some(next) = steps.get(index + 1)
+                && step.tool != BROWSER_WAIT_TOOL
+                && let Some(probe) = wait_probe(next)
+            {
+                // No tab yet, or a condition that does not hold: both mean "not true".
+                true_before = self
+                    .call_step(&probe, session_id.as_deref(), &request_context)
+                    .await
+                    .is_ok();
             }
             let step_started = Instant::now();
             let outcome = self
@@ -147,6 +167,7 @@ impl SynapseService {
                     result: (!step.omit_result).then_some(result),
                     error: None,
                     settle,
+                    true_before: wait_already_true,
                 }),
                 Err(failure) => {
                     if !step.continue_on_failure {
@@ -160,6 +181,7 @@ impl SynapseService {
                         result: failure.result,
                         error: Some(failure.error),
                         settle: failure.settle,
+                        true_before: false,
                     });
                 }
             }
@@ -171,6 +193,27 @@ impl SynapseService {
             steps: results,
         }))
     }
+}
+
+/// A quick look at a page condition `step` waits for, or `None` when the wait is about
+/// time, page loading or network traffic, which past state says nothing about.
+fn wait_probe(step: &Step) -> Option<Step> {
+    if step.tool != BROWSER_WAIT_TOOL {
+        return None;
+    }
+    let mut probe = step.clone();
+    probe.settle = None;
+    let wait = probe.arguments.get_mut("wait")?.as_object_mut()?;
+    let condition = wait.get("condition")?.as_str()?.to_owned();
+    if !matches!(condition.as_str(), "text" | "url" | "selector" | "function") {
+        return None;
+    }
+    let spec = wait.get_mut(&condition)?.as_object_mut()?;
+    if condition == "text" && spec.get("text").is_none_or(Value::is_null) {
+        return None;
+    }
+    spec.insert("timeout_ms".to_owned(), json!(PROBE_TIMEOUT_MS));
+    Some(probe)
 }
 
 struct StepFailure {
@@ -348,6 +391,15 @@ fn reported_failure(value: &Value) -> Option<String> {
                 Some(detail.unwrap_or("ok=false").to_owned())
             } else if is("condition_met", false) {
                 Some("the wait condition was not met".to_owned())
+            } else if let Some(outside) = fields
+                .get("outside")
+                .and_then(Value::as_array)
+                .filter(|outside| !outside.is_empty() && fields.contains_key("files_watched"))
+            {
+                Some(format!(
+                    "{} change(s) outside what the command may change",
+                    outside.len()
+                ))
             } else if is("timed_out", true) {
                 Some("it timed out".to_owned())
             } else {

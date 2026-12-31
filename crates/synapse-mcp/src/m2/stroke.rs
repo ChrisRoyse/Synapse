@@ -43,11 +43,8 @@ const STROKE_DETAIL_MOTION_MODEL_INVALID: &str = "STROKE_MOTION_MODEL_INVALID";
 const STROKE_DETAIL_TARGET_MISSING: &str = "STROKE_TARGET_MISSING";
 const STROKE_DETAIL_TARGET_CONFLICT: &str = "STROKE_TARGET_CONFLICT";
 const STROKE_DETAIL_TARGET_UNRESOLVED: &str = "STROKE_TARGET_UNRESOLVED";
-#[cfg(windows)]
 const CDP_STROKE_MIN_DISPATCH_INTERVAL_MS: f64 = 8.0;
-#[cfg(windows)]
 const CDP_STROKE_MAX_DISPATCH_POINTS: usize = 256;
-#[cfg(windows)]
 const CDP_STROKE_ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -244,7 +241,6 @@ pub(crate) async fn act_stroke_cdp_target(
     plan: ActStrokePlan,
     boundary: super::OperatorPanicActionBoundary,
 ) -> Result<ActStrokeResponse, ErrorData> {
-    #[cfg(windows)]
     {
         let started = Instant::now();
         if params.requests_hardware_backend() {
@@ -323,15 +319,6 @@ pub(crate) async fn act_stroke_cdp_target(
             dispatch.point_count,
             started,
         ))
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = (endpoint, cdp_target_id, params, plan);
-        Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-            detail: "act_stroke CDP background route requires Windows CDP action support"
-                .to_owned(),
-        }))
     }
 }
 
@@ -609,7 +596,6 @@ fn current_cursor_path_point() -> Result<PathPoint, ErrorData> {
     Ok(PathPoint::new(f64::from(point.x), f64::from(point.y)))
 }
 
-#[cfg(windows)]
 fn element_center(element_id: &ElementId, role: &'static str) -> Result<Point, ErrorData> {
     let rect = if let Some(rect) = browser_ocr_rect_or_error(element_id, role)? {
         rect
@@ -625,7 +611,6 @@ fn element_center(element_id: &ElementId, role: &'static str) -> Result<Point, E
     center_from_rect(rect).map_err(|error| action_error_to_mcp(&error))
 }
 
-#[cfg(windows)]
 fn browser_ocr_rect_or_error(
     element_id: &ElementId,
     role: &'static str,
@@ -641,15 +626,6 @@ fn browser_ocr_rect_or_error(
         }
         None => Ok(None),
     }
-}
-
-#[cfg(not(windows))]
-fn element_center(element_id: &ElementId, role: &'static str) -> Result<Point, ErrorData> {
-    Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-        detail: format!(
-            "act_stroke {role} element target {element_id} requires Windows UI Automation bbox resolution"
-        ),
-    }))
 }
 
 fn center_from_rect(rect: Rect) -> Result<Point, ActionError> {
@@ -828,8 +804,15 @@ struct StrokeScreenBounds {
     source: &'static str,
 }
 
+/// X11 keeps the pointer inside the screen by itself, so there is nothing to check.
+#[cfg(not(windows))]
+#[expect(clippy::unnecessary_wraps, reason = "matches the Windows signature")]
+const fn current_virtual_screen_bounds() -> Result<Option<StrokeScreenBounds>, ErrorData> {
+    Ok(None)
+}
+
+#[cfg(windows)]
 fn current_virtual_screen_bounds() -> Result<Option<StrokeScreenBounds>, ErrorData> {
-    #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -861,11 +844,6 @@ fn current_virtual_screen_bounds() -> Result<Option<StrokeScreenBounds>, ErrorDa
             },
             source: "GetSystemMetrics(SM_*VIRTUALSCREEN)",
         }))
-    }
-
-    #[cfg(not(windows))]
-    {
-        Ok(None)
     }
 }
 
@@ -944,7 +922,6 @@ async fn execute_cdp_aim(
     started: Instant,
     boundary: super::OperatorPanicActionBoundary,
 ) -> Result<ActStrokeResponse, ErrorData> {
-    #[cfg(windows)]
     {
         let hwnd = cdp_aim
             .element_id
@@ -987,14 +964,6 @@ async fn execute_cdp_aim(
             "readback=act_stroke element method=cdp_mouse_moved"
         );
         return Ok(cdp_aim_response(params, started));
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = (params, cdp_aim, started);
-        Err(action_error_to_mcp(&ActionError::BackendUnavailable {
-            detail: "act_stroke CDP element aim requires Windows CDP action support".to_owned(),
-        }))
     }
 }
 
@@ -1177,7 +1146,6 @@ fn cdp_target_response(
     }
 }
 
-#[cfg(windows)]
 fn cdp_dispatch_points_from_stroke_plan(
     stroke_plan: &StrokePlan,
 ) -> Vec<synapse_a11y::CdpMouseStrokePoint> {
@@ -1215,7 +1183,6 @@ fn cdp_dispatch_points_from_stroke_plan(
     points
 }
 
-#[cfg(windows)]
 fn cdp_point_from_sample(
     sample: &synapse_action::TimedPathPoint,
 ) -> synapse_a11y::CdpMouseStrokePoint {
@@ -1226,7 +1193,6 @@ fn cdp_point_from_sample(
     }
 }
 
-#[cfg(windows)]
 fn cdp_mouse_button(
     button: Option<MouseButton>,
 ) -> Result<Option<synapse_a11y::CdpMouseButton>, ErrorData> {

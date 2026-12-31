@@ -90,6 +90,9 @@ pub fn element_node_from_point(point: Point) -> A11yResult<AccessibleNode> {
     platform::element_node_from_point(point)
 }
 
+#[cfg(target_os = "linux")]
+pub use platform::element_node_at_window_point;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ElementSearchScope {
     Children,

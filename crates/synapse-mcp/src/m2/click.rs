@@ -248,47 +248,6 @@ pub(crate) async fn act_click_with_handle_and_lease(
     })
 }
 
-pub(crate) async fn act_click_postmessage_with_params(
-    params: &ActClickParams,
-    mut prior_attempts: Vec<ActClickTierAttempt>,
-    boundary: super::OperatorPanicActionBoundary,
-) -> Result<ActClickResponse, ErrorData> {
-    validate_click_params(params)?;
-    let started = Instant::now();
-    let double_click_timing = cached_double_click_timing();
-    match &params.target {
-        ActClickTarget::Element(element) => {
-            ensure_element_transport_backend_allowed(params, "PostMessage")?;
-            element::execute_element_postmessage_click(
-                params,
-                element,
-                prior_attempts,
-                double_click_timing,
-                started,
-                boundary,
-            )
-            .await
-        }
-        ActClickTarget::Point(point) => {
-            let detail = format!(
-                "act_click PostMessage tier requires an element target resolved to an HWND, got point ({}, {})",
-                point.x, point.y
-            );
-            prior_attempts.push(click_tier_failed(
-                CLICK_TIER_POSTMESSAGE,
-                CLICK_REASON_TARGET_INVALID,
-                error_codes::ACTION_TARGET_INVALID,
-                false,
-                detail.clone(),
-            ));
-            Err(attach_click_tier_attempts(
-                mcp_error(error_codes::ACTION_TARGET_INVALID, detail),
-                prior_attempts,
-            ))
-        }
-    }
-}
-
 /// Routes a click on a CDP web element id through CDP (#686): resolve the
 /// browser's debug endpoint from the element's window, scroll the node into
 /// view, and dispatch the click in viewport coordinates. Fail-loud if the
@@ -517,22 +476,6 @@ pub(crate) fn click_required_foreground(tier_attempts: &[ActClickTierAttempt]) -
         .rev()
         .find(|attempt| attempt.status == "delivered")
         .is_some_and(|attempt| attempt.required_foreground)
-}
-
-pub(crate) fn click_params_can_route_background_first(params: &ActClickParams) -> bool {
-    if !matches!(params.backend, Backend::Auto | Backend::Software) {
-        return false;
-    }
-    match &params.target {
-        ActClickTarget::Element(element) => {
-            #[cfg(windows)]
-            if synapse_a11y::cdp_backend_from_element_id(&element.element_id).is_some() {
-                return false;
-            }
-            !params.use_invoke_pattern || params.coordinate_fallback_on_unsupported
-        }
-        ActClickTarget::Point(_) => false,
-    }
 }
 
 pub(crate) fn click_target_root_hwnd(params: &ActClickParams) -> Result<Option<i64>, ErrorData> {

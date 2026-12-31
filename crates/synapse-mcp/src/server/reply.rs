@@ -1111,7 +1111,15 @@ impl Reply<'_> {
         let result = action.get("result")?.as_object()?;
         if !flag(action, "ok") {
             let empty = Object::new();
-            let error = result.get("error").and_then(Value::as_object);
+            // An action made of several steps carries the reason in the step that failed.
+            let error = result
+                .get("error")
+                .or_else(|| {
+                    array(result, "steps")
+                        .iter()
+                        .find_map(|step| step.pointer("/result/error"))
+                })
+                .and_then(Value::as_object);
             let data = error
                 .and_then(|error| error.get("data"))
                 .and_then(Value::as_object)
@@ -1119,6 +1127,29 @@ impl Reply<'_> {
             let message = error
                 .and_then(|error| text(error, "message"))
                 .unwrap_or("no reason given");
+            // Not a failure: programs often react without any visible change.
+            if text(data, "code") == Some("ACTION_NO_OBSERVED_DELTA") {
+                return Some(format!(
+                    "{verb} sent, but nothing visible changed, so its effect is not confirmed. It was not repeated; check the result before sending it again"
+                ));
+            }
+            if text(data, "reason") == Some("background_action_changed_foreground") {
+                let back = result
+                    .get("error")
+                    .and_then(|error| error.pointer("/data/foreground_restore/status"))
+                    .and_then(Value::as_str)
+                    == Some("restored");
+                return Some(format!(
+                    "{verb} was sent once, but the program then came to the front{}. Do not send it again; check the result",
+                    if back { " and was put back" } else { "" }
+                ));
+            }
+            if text(data, "code") == Some("ACTION_FOREGROUND_LOST") {
+                return Some(format!(
+                    "{verb} FAILED: its window is not in front, and real keys or clicks would have gone to the window that is. Pass element_id (from observe or find) to work on it in the background\n{}",
+                    self.failure(message, data)
+                ));
+            }
             let sent = match text(action, "delivery_state") {
                 Some("refused_before_delivery") => "not sent",
                 Some(state) => state,
@@ -1249,6 +1280,16 @@ impl Reply<'_> {
     }
 
     fn shell(&self, value: &Value) -> Option<String> {
+        let mut out = self.shell_outcome(value)?;
+        if let Some(changes) = value.get("file_changes").and_then(Value::as_object) {
+            out.push_str(&file_changes(changes));
+        } else if value.get("file_changes_pending").is_some() {
+            out.push_str("\nchanged files are still being listed; ask for the status again");
+        }
+        Some(out)
+    }
+
+    fn shell_outcome(&self, value: &Value) -> Option<String> {
         let Some(run) = value.get("run").and_then(Value::as_object) else {
             return self.job(value);
         };
@@ -1366,6 +1407,9 @@ impl Reply<'_> {
                         .unwrap_or(&empty);
                     let _ = writeln!(out, "{}", self.failure(message, data));
                 }
+            }
+            if flag(step, "true_before") {
+                out.push_str("PROVES NOTHING: this was already true before the step above ran\n");
             }
             if let Some(settle) = step.get("settle").filter(|settle| !settle.is_null()) {
                 let _ = writeln!(out, "{}", self.settle(settle));
@@ -1832,4 +1876,33 @@ fn status_text(status: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
+}
+
+/// Changed files, one per line: + added, ~ edited, - deleted.
+fn file_changes(changes: &Object) -> String {
+    let lines = |key| array(changes, key).iter().filter_map(Value::as_str);
+    let outside = lines("outside").collect::<std::collections::HashSet<_>>();
+    let mut out = String::new();
+    for (key, mark) in [("added", '+'), ("edited", '~'), ("deleted", '-')] {
+        for path in lines(key) {
+            let note = if outside.contains(path) {
+                "  OUTSIDE what the command may change"
+            } else {
+                ""
+            };
+            let _ = write!(out, "\n{mark} {path}{note}");
+        }
+    }
+    if out.is_empty() {
+        out.push_str("\nno files changed");
+    } else {
+        out.insert_str(0, "\nfiles changed:");
+    }
+    for folder in lines("unreadable") {
+        let _ = write!(
+            out,
+            "\ncould not read {folder}, so changes there are unknown"
+        );
+    }
+    out
 }

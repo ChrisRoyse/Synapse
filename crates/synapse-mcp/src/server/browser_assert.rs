@@ -829,7 +829,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_aria_snapshot_impl(
         &self,
         session_id: &str,
@@ -916,21 +915,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_aria_snapshot_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &NormalizedAriaSnapshotParams,
-    ) -> Result<BrowserAriaSnapshotResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_aria_snapshot is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_assert_impl(
         &self,
         session_id: &str,
@@ -1010,20 +994,6 @@ impl SynapseService {
             let remaining = params.timeout_ms.saturating_sub(elapsed_ms);
             tokio::time::sleep(Duration::from_millis(params.interval_ms.min(remaining))).await;
         }
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_assert_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &NormalizedBrowserAssertParams,
-    ) -> Result<BrowserAssertResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_assert is only available on Windows in this build",
-        ))
     }
 }
 
@@ -1609,7 +1579,6 @@ fn chrome_bridge_target_id_from_element_id(element_id: &str) -> Option<String> {
     Some(format!("chrome-tab:{tab_id}"))
 }
 
-#[cfg(windows)]
 async fn browser_aria_snapshot_bridge(
     session_id: &str,
     window_hwnd: i64,
@@ -1687,7 +1656,6 @@ async fn browser_aria_snapshot_bridge(
     })
 }
 
-#[cfg(windows)]
 async fn browser_assert_bridge_loop(
     session_id: &str,
     window_hwnd: i64,
@@ -1759,7 +1727,6 @@ async fn browser_assert_bridge_loop(
     }
 }
 
-#[cfg(windows)]
 async fn browser_assert_bridge_poll(
     window_hwnd: i64,
     cdp_target_id: &str,
@@ -1856,7 +1823,6 @@ async fn browser_assert_bridge_poll(
     )
 }
 
-#[cfg(windows)]
 async fn browser_assert_poll(
     endpoint: &str,
     window_hwnd: i64,
@@ -1976,7 +1942,6 @@ async fn browser_assert_poll(
     )
 }
 
-#[cfg(windows)]
 fn cdp_locate_request(params: &NormalizedBrowserAssertParams) -> synapse_a11y::CdpLocateRequest {
     synapse_a11y::CdpLocateRequest {
         engine: locate_engine_to_a11y(params.locator.engine),
@@ -2006,7 +1971,6 @@ fn cdp_locate_request(params: &NormalizedBrowserAssertParams) -> synapse_a11y::C
     }
 }
 
-#[cfg(windows)]
 fn locate_engine_to_a11y(engine: BrowserLocateEngine) -> synapse_a11y::CdpLocateEngine {
     match engine {
         BrowserLocateEngine::Css => synapse_a11y::CdpLocateEngine::Css,
@@ -2022,7 +1986,6 @@ fn locate_engine_to_a11y(engine: BrowserLocateEngine) -> synapse_a11y::CdpLocate
     }
 }
 
-#[cfg(windows)]
 fn layout_relation_to_a11y(relation: BrowserLayoutRelation) -> synapse_a11y::CdpLayoutRelation {
     match relation {
         BrowserLayoutRelation::Near => synapse_a11y::CdpLayoutRelation::Near,
@@ -2033,7 +1996,6 @@ fn layout_relation_to_a11y(relation: BrowserLayoutRelation) -> synapse_a11y::Cdp
     }
 }
 
-#[cfg(windows)]
 fn assert_count_poll(
     located: &synapse_a11y::CdpLocateResult,
     params: &NormalizedBrowserAssertParams,
@@ -2496,7 +2458,6 @@ fn duration_millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-#[cfg(windows)]
 const ASSERT_ELEMENT_FUNCTION: &str = r#"(el) => {
     const str = v => String(v == null ? "" : v);
     const attrs = {};

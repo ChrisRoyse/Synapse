@@ -536,8 +536,8 @@ pub fn default_db_path() -> PathBuf {
 }
 
 fn local_synapse_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+    synapse_core::host_dirs::local()
+        .unwrap_or_else(std::env::temp_dir)
         .join("synapse")
 }
 

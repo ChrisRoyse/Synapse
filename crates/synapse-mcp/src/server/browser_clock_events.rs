@@ -414,7 +414,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_clock_impl(
         &self,
         session_id: &str,
@@ -529,21 +528,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_clock_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &NormalizedBrowserClockParams,
-    ) -> Result<BrowserClockResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_clock is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_page_events_impl(
         &self,
         session_id: &str,
@@ -693,20 +677,6 @@ impl SynapseService {
             backend_tier_used: "cdp".to_owned(),
             required_foreground: false,
         })
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_page_events_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &NormalizedBrowserPageEventsParams,
-    ) -> Result<BrowserPageEventsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_page_events is only available on Windows in this build",
-        ))
     }
 }
 

@@ -1,15 +1,15 @@
 use std::fmt::Display;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use synapse_core::Rect;
 use synapse_core::{ElementId, Point};
 
 use crate::{ActionError, ActionResult};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use super::CoordinateFallbackPlan;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn coordinate_fallback_plan(
     element_id: &ElementId,
     rect: Rect,
@@ -30,7 +30,7 @@ pub(super) fn coordinate_fallback_plan(
 }
 
 #[must_use]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn element_not_resolved(error: impl Display) -> ActionError {
     ActionError::ElementNotResolved {
         detail: error.to_string(),
@@ -38,7 +38,7 @@ pub(super) fn element_not_resolved(error: impl Display) -> ActionError {
 }
 
 #[must_use]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn transient_element_expired(
     element_id: &ElementId,
     error: impl Display,
@@ -50,7 +50,7 @@ pub(super) fn transient_element_expired(
 }
 
 #[must_use]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn element_pattern_unsupported(
     element_id: &ElementId,
     error: impl Display,
@@ -62,7 +62,7 @@ pub(super) fn element_pattern_unsupported(
 }
 
 #[must_use]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn target_invalid(error: impl Display) -> ActionError {
     ActionError::TargetInvalid {
         detail: error.to_string(),
@@ -70,7 +70,7 @@ pub(super) fn target_invalid(error: impl Display) -> ActionError {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) struct RectEdges {
     pub(super) left: i32,
     pub(super) top: i32,
@@ -78,7 +78,7 @@ pub(super) struct RectEdges {
     pub(super) bottom: i32,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl From<Rect> for RectEdges {
     fn from(value: Rect) -> Self {
         Self {
@@ -90,7 +90,7 @@ impl From<Rect> for RectEdges {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn center_from_rect_edges(rect: RectEdges) -> ActionResult<Point> {
     if rect.right <= rect.left || rect.bottom <= rect.top {
         return Err(ActionError::TargetInvalid {

@@ -60,13 +60,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(windows)]
 use std::time::Instant;
 
-#[cfg(windows)]
 use chrono::{DateTime, Utc};
 use image::{DynamicImage, ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder};
-#[cfg(windows)]
 use image::{GrayImage, Luma};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -78,17 +75,13 @@ use synapse_core::{
     error_codes,
 };
 use synapse_perception::ObservationAssembler;
-#[cfg(windows)]
 use synapse_storage::{cf, decode_json, encode_json};
 
-#[cfg(windows)]
 use synapse_core::{HudExtractor, HudFieldSpec, HudReading, OcrBackend, Point, SCHEMA_VERSION};
-#[cfg(windows)]
 use synapse_perception::{
     FieldExtractionRequest, HudTemplate, OcrProvider, PerceptionError, PerceptionResult,
     SystemOcrProvider, TextRegion, extract_field, parse_hud_text, resolve_hud_region_rect,
 };
-#[cfg(windows)]
 use synapse_reflex::ReflexRuntime;
 
 const SCREENSHOT_SOURCE_OF_TRUTH: &str =
@@ -162,7 +155,6 @@ fn operator_panic_rollback_failed(
 // a window. All other callers require the existing ownership decision.
 enum BrowserWindowLookup {
     Selected(BrowserTabsWindowResolution),
-    #[cfg(windows)]
     Choices(Vec<ForegroundContext>),
 }
 
@@ -170,7 +162,6 @@ impl BrowserWindowLookup {
     fn selected(self) -> Result<BrowserTabsWindowResolution, ErrorData> {
         match self {
             Self::Selected(resolution) => Ok(resolution),
-            #[cfg(windows)]
             Self::Choices(_) => Err(mcp_error(
                 error_codes::TOOL_INTERNAL_ERROR,
                 "unexpected window choices for a single-window operation",
@@ -187,7 +178,6 @@ struct BrowserTabsWindowResolution {
     chromium_window_candidate_count: u32,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct BrowserTabsActivationVisualProbe {
     window_title: String,
@@ -586,7 +576,6 @@ impl SynapseService {
         // #703: a web element id (cdcd sentinel) is not a UIA element, so the
         // element-bounds path cannot resolve it. OCR it from a CDP
         // element-clipped screenshot instead of failing with a stale-UIA error.
-        #[cfg(windows)]
         if params.0.region.is_none()
             && let Some(element_id) = params.0.element_id.as_ref()
             && let Some(backend_node_id) = synapse_a11y::cdp_backend_from_element_id(element_id)
@@ -638,7 +627,7 @@ impl SynapseService {
     }
 
     #[tool(
-        description = "Capture a PNG/JPEG screenshot. With an active session raw CDP target, captures that exact browser tab through Page.captureScreenshot. The normal authenticated Chrome bridge is debugger-free and refuses Page.captureScreenshot before queueing any Chrome command, because Chrome's debugger infobar changes viewport/layout and breaks coordinate truth; use raw CDP on a dedicated silent automation profile or passive window capture instead. With window_hwnd or a window target, captures that window in the background using passive per-window WGC and interprets region as client-relative. With no target, preserves legacy foreground-window or absolute screen-region capture. PrintWindow is disabled for normal targets because it executes target-process WM_PRINT/WM_PRINTCLIENT handlers, but session-owned hidden-desktop targets use an explicit per-desktop worker PrintWindow path. Optional max_pixels and/or max_long_edge downscale the written image aspect-preserving (Lanczos3) to fit a vision-model pixel budget (e.g. max_long_edge=1568 / max_pixels=1150000 for the Claude 4.6 family, 2576 / 3750000 for Opus 4.7; the more restrictive wins). They are no-ops when the native capture already fits. The response always reports native_width/native_height and the applied scale (written_long_edge/native_long_edge, 1.0 when not downscaled) so a coordinate read off the written image maps back to native pixels by multiplying by 1.0/scale. To inspect a small or dense UI region at full native resolution (the computer-use 'zoom' affordance), pass a tight client-relative region and omit the pixel budget."
+        description = "Capture a PNG/JPEG screenshot. With an active session raw CDP target, captures that exact browser tab through Page.captureScreenshot. With a normal Chrome tab target, captures that tab through the same background lane as browser_capture; region is then viewport-relative CSS pixels. With window_hwnd or a window target, captures that window in the background using passive per-window WGC and interprets region as client-relative. With no target, preserves legacy foreground-window or absolute screen-region capture. PrintWindow is disabled for normal targets because it executes target-process WM_PRINT/WM_PRINTCLIENT handlers, but session-owned hidden-desktop targets use an explicit per-desktop worker PrintWindow path. Optional max_pixels and/or max_long_edge downscale the written image aspect-preserving (Lanczos3) to fit a vision-model pixel budget (e.g. max_long_edge=1568 / max_pixels=1150000 for the Claude 4.6 family, 2576 / 3750000 for Opus 4.7; the more restrictive wins). They are no-ops when the native capture already fits. The response always reports native_width/native_height and the applied scale (written_long_edge/native_long_edge, 1.0 when not downscaled) so a coordinate read off the written image maps back to native pixels by multiplying by 1.0/scale. To inspect a small or dense UI region at full native resolution (the computer-use 'zoom' affordance), pass a tight client-relative region and omit the pixel budget."
     )]
     pub async fn capture_screenshot(
         &self,
@@ -1758,7 +1747,6 @@ impl SynapseService {
         )
     }
 
-    #[cfg(windows)]
     async fn capture_cdp_target_screenshot_to_file(
         &self,
         params: &CaptureScreenshotParams,
@@ -1798,74 +1786,55 @@ impl SynapseService {
         ensure_screenshot_path_available(&output_path, params.overwrite)?;
         let target_context = resolve_capture_target_window_context(window_hwnd).ok();
         if is_chrome_debugger_endpoint(&endpoint) {
-            let captured = crate::chrome_debugger_bridge::capture_visible_tab(
-                window_hwnd,
-                cdp_target_id,
-                owner.as_ref().and_then(|owner| owner.chrome_window_id),
-            )
-            .await
-            .map_err(|error| {
-                mcp_error(
-                    error.code(),
-                    format!(
-                        "capture_screenshot popup-free Chrome bridge refused debugger screenshot/readback: {}",
-                        error.detail()
-                    ),
+            // Same lane as browser_capture, so a tab one tool can photograph is
+            // never refused by the other (#2292).
+            let browser_params = BrowserScreenshotParams {
+                path: params.path.clone(),
+                cdp_target_id: Some(cdp_target_id.to_owned()),
+                window_hwnd: Some(window_hwnd),
+                scope: BrowserScreenshotScope::Viewport,
+                clip: None,
+                element_id: None,
+                masks: Vec::new(),
+                format: Some(format),
+                quality: None,
+                omit_background: false,
+                overwrite: params.overwrite,
+                wait_timeout_ms: None,
+                max_pixels: params.max_pixels,
+                max_long_edge: params.max_long_edge,
+            };
+            let mut validation = validate_browser_screenshot_params(&browser_params)?;
+            validation.viewport_crop = params.region;
+            let shot = self
+                .browser_screenshot_impl(
+                    &browser_params,
+                    &validation,
+                    session_id,
+                    window_hwnd,
+                    cdp_target_id,
                 )
-            })?;
-            if !cdp_target_ids_equal(&captured.target_id, cdp_target_id) {
-                return Err(mcp_error(
-                    error_codes::ACTION_POSTCONDITION_FAILED,
-                    format!(
-                        "capture_screenshot Chrome bridge returned target {:?} for requested target {:?}",
-                        captured.target_id, cdp_target_id
-                    ),
-                ));
-            }
-            if let Some(expected_window_id) =
-                owner.as_ref().and_then(|owner| owner.chrome_window_id)
-                && captured.chrome_window_id != Some(expected_window_id)
-            {
-                return Err(mcp_error(
-                    error_codes::ACTION_POSTCONDITION_FAILED,
-                    format!(
-                        "capture_screenshot Chrome bridge captured Chrome window {:?} for requested target {:?}, expected Chrome window {}",
-                        captured.chrome_window_id, cdp_target_id, expected_window_id
-                    ),
-                ));
-            }
-            let bitmap = chrome_capture_visible_tab_data_url_to_bgra(
-                &captured.image_data_url,
-                params.region,
-            )?;
-            let bitmap_sha256 = sha256_hex(&bitmap.bytes);
-            tracing::info!(
-                code = "CDP_TARGET_SCREENSHOT_CAPTURED",
-                session_id = %session_id,
-                hwnd = window_hwnd,
-                endpoint = %endpoint,
-                cdp_target_id = %captured.target_id,
-                tab_id = captured.tab_id,
-                chrome_window_id = captured.chrome_window_id.unwrap_or_default(),
-                before_active = captured.before_active,
-                active_for_capture = captured.active_for_capture,
-                restored_previous_active = captured.restored_previous_active,
-                image_data_url_len = captured.image_data_url_len,
-                capture_attempt_count = captured.capture_attempt_count,
-                capture_attempts = ?captured.capture_attempts,
-                output_path = %output_path.display(),
-                "readback=chrome.debugger.Page.captureScreenshot outcome=screenshot_bitmap_decoded"
-            );
-            return write_screenshot_bitmap(
-                params,
-                output_path,
-                format,
-                bitmap,
-                "chrome_debugger_page_capture_screenshot_bgra",
-                bitmap_sha256,
-                None,
-                None,
-            );
+                .await?;
+            return Ok(CaptureScreenshotResponse {
+                path: shot.path,
+                format: shot.format,
+                capture_backend: shot.capture_backend,
+                region: params.region.unwrap_or(Rect {
+                    x: 0,
+                    y: 0,
+                    w: shot.page_region.w,
+                    h: shot.page_region.h,
+                }),
+                width: shot.width,
+                height: shot.height,
+                native_width: shot.native_width,
+                native_height: shot.native_height,
+                scale: shot.scale,
+                bytes_written: shot.bytes_written,
+                bitmap_sha256: shot.bitmap_sha256,
+                foreground: None,
+                capture_retry_evidence: None,
+            });
         }
         let page_bitmap =
             synapse_a11y::cdp_capture_page_bgra(&endpoint, cdp_target_id, params.region)
@@ -1899,20 +1868,6 @@ impl SynapseService {
             target_context,
             None,
         )
-    }
-
-    #[cfg(not(windows))]
-    async fn capture_cdp_target_screenshot_to_file(
-        &self,
-        _params: &CaptureScreenshotParams,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-    ) -> Result<CaptureScreenshotResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "capture_screenshot CDP target screenshots are only available on Windows in this build",
-        ))
     }
 
     async fn browser_screenshot_impl(
@@ -2185,7 +2140,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_downloads_impl(
         &self,
         session_id: &str,
@@ -2315,20 +2269,6 @@ impl SynapseService {
         Ok(response)
     }
 
-    #[cfg(not(windows))]
-    async fn browser_downloads_impl(
-        &self,
-        _session_id: &str,
-        _window_context: ForegroundContext,
-        _used_human_os_foreground_window: bool,
-        _validation: &BrowserDownloadsValidation,
-    ) -> Result<BrowserDownloadsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_downloads is only available on Windows in this build",
-        ))
-    }
-
     fn hidden_desktop_pip_frame_to_file(
         &self,
         params: &HiddenDesktopPipFrameParams,
@@ -2410,7 +2350,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     fn read_text_hidden_desktop(
         &self,
         params: &ReadTextParams,
@@ -2501,17 +2440,6 @@ impl SynapseService {
                 capture_region: captured.capture_region,
             },
         )
-    }
-
-    #[cfg(not(windows))]
-    fn read_text_hidden_desktop(
-        &self,
-        _params: &ReadTextParams,
-        _session_id: &str,
-        _hwnd: i64,
-        original_error: ErrorData,
-    ) -> Result<OcrResult, ErrorData> {
-        Err(original_error)
     }
 
     #[tool(
@@ -2758,7 +2686,6 @@ impl SynapseService {
             allow_passive_chromium_discovery,
             params.operation == BrowserTabsOperation::List,
         )?;
-        #[cfg(windows)]
         if let BrowserWindowLookup::Choices(windows) = window_resolution {
             let count = u32::try_from(windows.len()).unwrap_or(u32::MAX);
             let details = json!({"operation": "list", "window_discovery_source": "passive_window_choices",
@@ -6253,7 +6180,6 @@ impl SynapseService {
     /// runs the normal bridge `chrome.tabs.query` readback per window; it never
     /// focuses, activates, or attaches a debugger. Exactly one match is
     /// required; zero or several fail closed with the searched windows named.
-    #[cfg(windows)]
     async fn resolve_hwnd_for_cdp_target(
         &self,
         tool: &'static str,
@@ -6318,21 +6244,6 @@ impl SynapseService {
                 ),
             )
         })
-    }
-
-    #[cfg(not(windows))]
-    async fn resolve_hwnd_for_cdp_target(
-        &self,
-        tool: &'static str,
-        _session_id: &str,
-        _window_hwnd_param: Option<i64>,
-        _target_id: &str,
-        _human_foreground_hwnd: Option<i64>,
-    ) -> Result<(i64, BrowserTabEntry), ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            format!("{tool} chrome-tab auto-adoption is only available on Windows in this build"),
-        ))
     }
 
     fn cdp_target_owner_for_navigation(
@@ -6470,7 +6381,6 @@ impl SynapseService {
         Ok(owners)
     }
 
-    #[cfg(windows)]
     async fn ensure_cdp_target_bindable_for_window(
         &self,
         session_id: &str,
@@ -6555,20 +6465,6 @@ impl SynapseService {
         Ok(())
     }
 
-    #[cfg(not(windows))]
-    async fn ensure_cdp_target_bindable_for_window(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-    ) -> Result<(), ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "CDP target binding is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn ensure_cdp_target_bindable(
         &self,
         session_id: &str,
@@ -6643,21 +6539,6 @@ impl SynapseService {
         Ok(())
     }
 
-    #[cfg(not(windows))]
-    async fn ensure_cdp_target_bindable(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _endpoint: &str,
-        _cdp_target_id: &str,
-    ) -> Result<(), ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "CDP target binding is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn cdp_open_tab_impl(
         &self,
         session_id: &str,
@@ -6850,7 +6731,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn cdp_target_info_impl(
         &self,
         session_id: &str,
@@ -7002,7 +6882,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     fn resolve_browser_tabs_window_context(
         &self,
         tool: &str,
@@ -7083,26 +6962,10 @@ impl SynapseService {
         }))
     }
 
-    #[cfg(not(windows))]
-    fn resolve_browser_tabs_window_context(
-        &self,
-        tool: &str,
-        _session_id: &str,
-        _window_hwnd: Option<i64>,
-        _allow_passive_chromium_discovery: bool,
-        _list_choices: bool,
-    ) -> Result<BrowserWindowLookup, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            format!("{tool} is only available on Windows in this build"),
-        ))
-    }
-
     /// Windows this MCP session already owns a CDP tab in, drawn from the live
     /// CDP target-owner registry. Used to disambiguate passive Chromium window
     /// discovery when 2+ Chrome windows are visible (#1592): the session's own
     /// window is preferred over guessing or hard-failing.
-    #[cfg(windows)]
     fn session_owned_chromium_windows(
         &self,
         session_id: &str,
@@ -7124,7 +6987,6 @@ impl SynapseService {
     /// in-memory registry and the persisted row) after the Chrome extension
     /// refused to map it, so the next readback falls back to passive
     /// bounds/title discovery. Returns whether an entry was actually cleared.
-    #[cfg(windows)]
     fn clear_owner_cached_chrome_window_id(
         &self,
         owner: &CdpTargetOwner,
@@ -7153,7 +7015,6 @@ impl SynapseService {
         }
     }
 
-    #[cfg(windows)]
     async fn browser_tabs_dispatch(
         &self,
         session_id: &str,
@@ -7543,21 +7404,6 @@ impl SynapseService {
         }
     }
 
-    #[cfg(not(windows))]
-    async fn browser_tabs_dispatch(
-        &self,
-        _session_id: &str,
-        _window_context: ForegroundContext,
-        _used_human_os_foreground_window: bool,
-        _params: &BrowserTabsParams,
-    ) -> Result<BrowserTabsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_tabs is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_tabs_impl(
         &self,
         session_id: &str,
@@ -7716,22 +7562,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_tabs_impl(
-        &self,
-        _session_id: &str,
-        _window_context: ForegroundContext,
-        _used_human_os_foreground_window: bool,
-        _operation: BrowserTabsOperation,
-        _mutation: Option<BrowserTabsMutation>,
-    ) -> Result<BrowserTabsResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_tabs is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_adopt_active_tab_impl(
         &self,
         session_id: &str,
@@ -7811,25 +7641,11 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_adopt_active_tab_impl(
-        &self,
-        _session_id: &str,
-        _window_context: ForegroundContext,
-        _used_human_os_foreground_window: bool,
-    ) -> Result<BrowserAdoptActiveTabResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_adopt_active_tab is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     #[expect(
         clippy::too_many_arguments,
         reason = "browser_evaluate carries page/element scope, args, and CDP flags through the audited choke point"
     )]
-    async fn browser_evaluate_impl(
+    pub(in crate::server) async fn browser_evaluate_impl(
         &self,
         session_id: &str,
         window_hwnd: i64,
@@ -8035,31 +7851,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "signature mirrors the Windows implementation"
-    )]
-    async fn browser_evaluate_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _expression: &str,
-        _element_id: Option<&str>,
-        _backend_node_id: Option<i64>,
-        _args: &[Value],
-        _await_promise: bool,
-        _return_by_value: bool,
-        _timeout_ms: u64,
-    ) -> Result<BrowserEvaluateResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_evaluate is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_expose_binding_impl(
         &self,
         session_id: &str,
@@ -8369,22 +8160,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_expose_binding_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &BrowserExposeBindingParams,
-        _max_calls: usize,
-    ) -> Result<BrowserExposeBindingResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_expose_binding is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_add_init_script_impl(
         &self,
         session_id: &str,
@@ -8601,21 +8376,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_add_init_script_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &BrowserAddInitScriptParams,
-    ) -> Result<BrowserAddInitScriptResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_add_init_script is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_add_tag_impl(
         &self,
         session_id: &str,
@@ -8841,24 +8601,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_add_tag_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        tool: &str,
-        _tag_kind: BrowserTagKind,
-        _source: &ResolvedBrowserTagSource,
-        _script_type: Option<&str>,
-    ) -> Result<BrowserAddTagResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            format!("{tool} is only available on Windows in this build"),
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_impl(
         &self,
         session_id: &str,
@@ -9004,21 +8746,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserWaitForParams,
-    ) -> Result<BrowserWaitForResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_load_state_impl(
         &self,
         session_id: &str,
@@ -9156,21 +8883,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_load_state_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserWaitForLoadStateParams,
-    ) -> Result<BrowserWaitForLoadStateResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_load_state is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_url_impl(
         &self,
         session_id: &str,
@@ -9302,21 +9014,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_url_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserWaitForUrlParams,
-    ) -> Result<BrowserWaitForUrlResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_url is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_request_impl(
         &self,
         session_id: &str,
@@ -9445,21 +9142,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_request_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserNetworkWaitParams,
-    ) -> Result<BrowserWaitForRequestResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_request is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_response_impl(
         &self,
         session_id: &str,
@@ -9595,21 +9277,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_response_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserNetworkWaitParams,
-    ) -> Result<BrowserWaitForNetworkResponseResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_response is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_network_entry(
         &self,
         tool: &str,
@@ -9700,7 +9367,6 @@ impl SynapseService {
         }
     }
 
-    #[cfg(windows)]
     async fn browser_wait_for_selector_impl(
         &self,
         session_id: &str,
@@ -9882,22 +9548,6 @@ impl SynapseService {
         }
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_selector_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserWaitForSelectorParams,
-        _root_backend_node_id: Option<i64>,
-    ) -> Result<BrowserWaitForSelectorResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_selector is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_wait_for_function_impl(
         &self,
         session_id: &str,
@@ -10067,21 +9717,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_wait_for_function_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait: &NormalizedBrowserWaitForFunctionParams,
-    ) -> Result<BrowserWaitForFunctionResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_wait_for_function is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_content_impl(
         &self,
         session_id: &str,
@@ -10198,21 +9833,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_content_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _max_bytes: usize,
-    ) -> Result<BrowserContentResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_content is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_set_content_impl(
         &self,
         session_id: &str,
@@ -10353,22 +9973,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_set_content_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _html: &str,
-        _wait_timeout_ms: u64,
-    ) -> Result<BrowserSetContentResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_set_content is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_console_messages_impl(
         &self,
         session_id: &str,
@@ -10460,22 +10064,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_console_messages_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &BrowserConsoleMessagesParams,
-        _max_messages: usize,
-    ) -> Result<BrowserConsoleMessagesResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_console_messages is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_inspect_impl(
         &self,
         session_id: &str,
@@ -10561,7 +10149,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_inspect_bridge_impl(
         &self,
         session_id: &str,
@@ -10635,38 +10222,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_inspect_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _element_id: &str,
-        _backend_node_id: i64,
-        _max_html_bytes: usize,
-    ) -> Result<BrowserInspectResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_inspect is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_inspect_bridge_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _element_id: &str,
-        _max_html_bytes: usize,
-    ) -> Result<BrowserInspectResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_inspect is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn browser_scroll_into_view_impl(
         &self,
         session_id: &str,
@@ -10727,7 +10282,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn browser_scroll_into_view_bridge_impl(
         &self,
         session_id: &str,
@@ -10789,36 +10343,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_scroll_into_view_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _element_id: &str,
-        _backend_node_id: i64,
-    ) -> Result<BrowserScrollIntoViewResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_scroll_into_view is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn browser_scroll_into_view_bridge_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _element_id: &str,
-    ) -> Result<BrowserScrollIntoViewResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_scroll_into_view is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     #[allow(
         clippy::too_many_lines,
         reason = "one selector-engine request build + structured readback log + response"
@@ -10985,23 +10509,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn browser_locate_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _params: &BrowserLocateParams,
-        _root_backend_node_id: Option<i64>,
-        _limit: usize,
-    ) -> Result<BrowserLocateResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "browser_locate is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn cdp_open_tab_raw_impl(
         &self,
         session_id: &str,
@@ -11115,36 +10622,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(not(windows))]
-    async fn cdp_target_info_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-    ) -> Result<CdpTargetInfoResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "cdp_target_info is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn cdp_open_tab_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _window_bounds: Rect,
-        _requested_url: &str,
-        _window_title: &str,
-        _process_name: &str,
-    ) -> Result<CdpOpenTabResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "cdp_open_tab is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(windows)]
     async fn cdp_close_tab_impl(
         &self,
         session_id: &str,
@@ -11395,7 +10872,6 @@ impl SynapseService {
         tab_id.parse::<i64>().ok()
     }
 
-    #[cfg(windows)]
     async fn cdp_navigate_tab_impl(
         &self,
         session_id: &str,
@@ -11553,7 +11029,6 @@ impl SynapseService {
         })
     }
 
-    #[cfg(windows)]
     async fn cdp_activate_tab_impl(
         &self,
         session_id: &str,
@@ -11673,51 +11148,6 @@ impl SynapseService {
             target_candidate_count: activated.target_candidate_count,
             target_selection_reason: activated.target_selection_reason,
         })
-    }
-
-    #[cfg(not(windows))]
-    async fn cdp_activate_tab_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _wait_timeout_ms: u64,
-    ) -> Result<CdpActivateTabResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "cdp_activate_tab is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn cdp_close_tab_impl(
-        &self,
-        _session_id: &str,
-        _cdp_target_id: &str,
-        _owner_key: &str,
-        _owner: CdpTargetOwner,
-    ) -> Result<CdpCloseTabResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "cdp_close_tab is only available on Windows in this build",
-        ))
-    }
-
-    #[cfg(not(windows))]
-    async fn cdp_navigate_tab_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-        _action: CdpNavigateAction,
-        _requested_url: Option<&str>,
-        _wait_timeout_ms: u64,
-        _ignore_cache: bool,
-    ) -> Result<CdpNavigateTabResponse, ErrorData> {
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            "cdp_navigate_tab is only available on Windows in this build",
-        ))
     }
 }
 
@@ -12116,7 +11546,6 @@ fn target_wire(target: &SessionTarget) -> TargetWire {
     }
 }
 
-#[cfg(windows)]
 fn raw_cdp_navigation_action(action: CdpNavigateAction) -> synapse_a11y::CdpPageNavigationAction {
     match action {
         CdpNavigateAction::Navigate => synapse_a11y::CdpPageNavigationAction::Navigate,
@@ -12444,7 +11873,6 @@ const MAX_BROWSER_BINDING_CALLS: usize = 5_000;
 const BROWSER_BINDING_NAME_MAX_CHARS: usize = 128;
 
 /// Projects a captured [`synapse_a11y::ConsoleEntry`] into the MCP response shape.
-#[cfg(windows)]
 fn console_message_from_entry(entry: synapse_a11y::ConsoleEntry) -> ConsoleMessage {
     ConsoleMessage {
         seq: entry.seq,
@@ -12461,7 +11889,6 @@ fn console_message_from_entry(entry: synapse_a11y::ConsoleEntry) -> ConsoleMessa
     }
 }
 
-#[cfg(windows)]
 fn browser_binding_call_from_entry(
     entry: synapse_a11y::CdpBindingCall,
 ) -> super::BrowserBindingCall {
@@ -12477,7 +11904,6 @@ fn browser_binding_call_from_entry(
     }
 }
 
-#[cfg(windows)]
 fn browser_binding_call_from_bridge(
     entry: crate::chrome_debugger_bridge::ChromeDebuggerBindingCall,
 ) -> super::BrowserBindingCall {
@@ -12552,7 +11978,6 @@ struct ResolvedBrowserTagSource {
     content_len: usize,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct BrowserAddTagPayload {
     tag_name: String,
@@ -12563,7 +11988,6 @@ struct BrowserAddTagPayload {
     element_marker: String,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct BrowserRemoveTagPayload {
     removed: usize,
@@ -12630,7 +12054,6 @@ struct BrowserWaitForSelectorObservation {
     truncated: bool,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct BrowserWaitForPayload {
     condition_met: bool,
@@ -12648,7 +12071,6 @@ struct NormalizedBrowserWaitForFunctionParams {
     polling_interval_ms: u64,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct BrowserWaitForFunctionPayload {
     condition_met: bool,
@@ -12661,7 +12083,6 @@ struct BrowserWaitForFunctionPayload {
     unserializable_value: Option<String>,
 }
 
-#[cfg(windows)]
 #[derive(Debug)]
 struct BrowserWaitForSelectorPoll {
     condition_met: bool,
@@ -12678,7 +12099,6 @@ struct BrowserWaitForSelectorPoll {
     title: String,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct BrowserWaitForSelectorElementState {
     is_connected: bool,
@@ -13701,7 +13121,6 @@ fn browser_network_entry_to_wire(entry: &synapse_a11y::CdpNetworkEntry) -> Brows
     }
 }
 
-#[cfg(windows)]
 fn chrome_bridge_network_entry_to_wire(
     entry: crate::chrome_debugger_bridge::ChromeDebuggerNetworkWaitEntry,
 ) -> BrowserNetworkWaitEntry {
@@ -13761,7 +13180,6 @@ fn browser_wait_for_selector_locate_params(
     }
 }
 
-#[cfg(windows)]
 fn build_browser_wait_for_function_expression(
     wait: &NormalizedBrowserWaitForFunctionParams,
 ) -> Result<String, ErrorData> {
@@ -13853,7 +13271,6 @@ fn build_browser_wait_for_function_expression(
     Ok(expression)
 }
 
-#[cfg(windows)]
 fn build_browser_wait_for_expression(
     wait: &NormalizedBrowserWaitForParams,
 ) -> Result<String, ErrorData> {
@@ -14192,7 +13609,6 @@ fn resolve_browser_tag_source(
     })
 }
 
-#[cfg(windows)]
 fn browser_tag_marker(tool: &str, cdp_target_id: &str) -> String {
     let timestamp_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -14202,7 +13618,6 @@ fn browser_tag_marker(tool: &str, cdp_target_id: &str) -> String {
     format!("synapse-{tool}-{timestamp_ms}-{}", &digest[..12])
 }
 
-#[cfg(windows)]
 fn browser_tag_json_string(tool: &str, field: &str, value: &str) -> Result<String, ErrorData> {
     serde_json::to_string(value).map_err(|error| {
         mcp_error(
@@ -14212,7 +13627,6 @@ fn browser_tag_json_string(tool: &str, field: &str, value: &str) -> Result<Strin
     })
 }
 
-#[cfg(windows)]
 fn build_browser_add_tag_expression(
     tool: &str,
     tag_kind: BrowserTagKind,
@@ -14368,7 +13782,6 @@ fn build_browser_add_tag_expression(
     Ok(expression)
 }
 
-#[cfg(windows)]
 fn build_browser_remove_tag_expression(tool: &str, marker: &str) -> Result<String, ErrorData> {
     let marker_json = browser_tag_json_string(tool, "element marker", marker)?;
     Ok(format!(
@@ -14384,7 +13797,6 @@ fn build_browser_remove_tag_expression(tool: &str, marker: &str) -> Result<Strin
     ))
 }
 
-#[cfg(windows)]
 fn verify_browser_remove_tag_payload(value: Value) -> Result<(), String> {
     let payload: BrowserRemoveTagPayload = serde_json::from_value(value)
         .map_err(|error| format!("decode rollback payload: {error}"))?;
@@ -14581,7 +13993,6 @@ const MAX_BROWSER_LOCATE_LIMIT: usize = 500;
 const BROWSER_LOCATE_MAX_SELECTOR_BYTES: usize = 16 * 1024;
 
 /// Maps the MCP `browser_locate` engine onto the a11y selector engine.
-#[cfg(windows)]
 fn browser_locate_engine_to_a11y(engine: BrowserLocateEngine) -> synapse_a11y::CdpLocateEngine {
     match engine {
         BrowserLocateEngine::Css => synapse_a11y::CdpLocateEngine::Css,
@@ -14597,7 +14008,6 @@ fn browser_locate_engine_to_a11y(engine: BrowserLocateEngine) -> synapse_a11y::C
     }
 }
 
-#[cfg(windows)]
 fn browser_wait_for_load_state_to_a11y(
     state: BrowserWaitForLoadStateState,
 ) -> synapse_a11y::CdpLoadState {
@@ -14635,7 +14045,6 @@ fn browser_wait_for_selector_state_bridge_name(state: BrowserWaitForSelectorStat
     }
 }
 
-#[cfg(windows)]
 fn browser_wait_for_url_match_kind_to_a11y(
     kind: BrowserWaitForUrlMatchKind,
 ) -> synapse_a11y::CdpUrlMatchKind {
@@ -14654,7 +14063,6 @@ fn browser_wait_for_url_match_kind_bridge_name(kind: BrowserWaitForUrlMatchKind)
     }
 }
 
-#[cfg(windows)]
 fn browser_locate_cdp_request(
     params: &BrowserLocateParams,
     root_backend_node_id: Option<i64>,
@@ -14688,7 +14096,6 @@ fn browser_locate_cdp_request(
     }
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct BrowserLocateScope {
     cdp_target_id: String,
@@ -14700,7 +14107,6 @@ struct BrowserLocateScope {
     page_title: Option<String>,
 }
 
-#[cfg(windows)]
 async fn resolve_browser_locate_scope(
     endpoint: &str,
     window_hwnd: i64,
@@ -14786,7 +14192,6 @@ async fn resolve_browser_locate_scope(
     })
 }
 
-#[cfg(windows)]
 fn matching_browser_frames<'a>(
     locator: &BrowserFrameLocator,
     frames: &'a [synapse_a11y::CdpFrameTreeEntry],
@@ -14819,7 +14224,6 @@ fn matching_browser_frames<'a>(
     Vec::new()
 }
 
-#[cfg(windows)]
 fn trimmed_frame_locator_value(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -14827,7 +14231,6 @@ fn trimmed_frame_locator_value(value: Option<&str>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-#[cfg(windows)]
 fn browser_located_frame(
     frame: &synapse_a11y::CdpFrameTreeEntry,
     matched_frame_count: usize,
@@ -14848,7 +14251,6 @@ fn browser_located_frame(
     }
 }
 
-#[cfg(windows)]
 fn browser_chrome_bridge_located_frame(
     frame: crate::chrome_debugger_bridge::ChromeDebuggerLocatedFrame,
 ) -> BrowserLocatedFrame {
@@ -14869,7 +14271,6 @@ fn browser_chrome_bridge_located_frame(
 }
 
 /// Maps the MCP layout relation onto the a11y layout relation.
-#[cfg(windows)]
 fn browser_layout_relation_to_a11y(
     relation: BrowserLayoutRelation,
 ) -> synapse_a11y::CdpLayoutRelation {
@@ -14911,7 +14312,6 @@ fn validate_browser_set_content_params(params: &BrowserSetContentParams) -> Resu
 }
 
 /// In-page payload returned by `browser_content`'s evaluation.
-#[cfg(windows)]
 #[derive(serde::Deserialize)]
 struct BrowserContentPayload {
     html: String,
@@ -14933,7 +14333,6 @@ pub(super) fn browser_raw_cdp_required_error(tool: &str, window_hwnd: i64) -> Er
 /// Element-scoped introspection function (called Playwright-style as
 /// `fn(element, maxBytes)`). Returns the typed [`super::ElementInspection`]
 /// payload computed entirely in-page in a single round trip.
-#[cfg(windows)]
 const BROWSER_INSPECT_FUNCTION: &str = r#"(el, maxBytes) => {
     const max = (typeof maxBytes === "number" && maxBytes >= 0) ? maxBytes : 0;
     const str = v => String(v == null ? "" : v);
@@ -14992,7 +14391,6 @@ const BROWSER_INSPECT_FUNCTION: &str = r#"(el, maxBytes) => {
     };
 }"#;
 
-#[cfg(windows)]
 const BROWSER_WAIT_FOR_SELECTOR_STATE_FUNCTION: &str = r#"(el) => {
     const connected = !!(el && el.isConnected);
     const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
@@ -15004,7 +14402,6 @@ const BROWSER_WAIT_FOR_SELECTOR_STATE_FUNCTION: &str = r#"(el) => {
     return { is_connected: connected, is_visible: visible };
 }"#;
 
-#[cfg(windows)]
 async fn browser_wait_for_selector_poll(
     endpoint: &str,
     window_hwnd: i64,
@@ -15095,7 +14492,6 @@ async fn browser_wait_for_selector_poll(
     })
 }
 
-#[cfg(windows)]
 async fn browser_wait_for_selector_backend_visible(
     endpoint: &str,
     cdp_target_id: &str,
@@ -15164,7 +14560,6 @@ fn browser_wait_for_selector_condition(
     }
 }
 
-#[cfg(windows)]
 fn duration_millis_u64(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -15532,14 +14927,8 @@ fn validate_cdp_tab_url(url: &str) -> Result<(), ErrorData> {
     Ok(())
 }
 
-#[cfg(windows)]
 fn cdp_endpoint_for_action_log(window_hwnd: i64) -> String {
     synapse_a11y::endpoint_for_window(window_hwnd).unwrap_or_else(chrome_debugger_default_endpoint)
-}
-
-#[cfg(not(windows))]
-fn cdp_endpoint_for_action_log(_window_hwnd: i64) -> String {
-    chrome_debugger_default_endpoint()
 }
 
 fn is_chrome_debugger_endpoint(endpoint: &str) -> bool {
@@ -15555,7 +14944,6 @@ fn unix_ms_now() -> u64 {
         })
 }
 
-#[cfg(windows)]
 fn current_human_os_foreground_hwnd() -> Option<i64> {
     synapse_a11y::current_foreground_context()
         .ok()
@@ -15574,14 +14962,12 @@ fn background_tab_activation_foregrounded_requested_window(
 
 /// A Chromium window this MCP session already owns a CDP tab in, used to
 /// disambiguate passive discovery when several Chrome windows are visible.
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug)]
 struct SessionOwnedChromiumWindow {
     hwnd: i64,
     created_at_unix_ms: u64,
 }
 
-#[cfg(windows)]
 fn passive_chromium_selection_invariant_error(
     tool: &str,
     stage: &'static str,
@@ -15634,7 +15020,6 @@ fn passive_chromium_selection_invariant_error(
 ///    `window_hwnd` — never a silent guess.
 ///
 /// Returns `(selected_window, discovery_source_label, candidate_count)`.
-#[cfg(windows)]
 fn decide_passive_chromium_window(
     tool: &str,
     foreground: &ForegroundContext,
@@ -15733,14 +15118,12 @@ fn decide_passive_chromium_window(
 /// Chrome windows — i.e. a stale cached `chrome_window_id`. Distinguished from
 /// the other (genuinely ambiguous) mapping-refused variants so only the
 /// self-healable case triggers a cache drop + retry (#1592).
-#[cfg(windows)]
 fn is_stale_chrome_window_id_mapping_refusal(detail: &str) -> bool {
     detail.contains("mapping refused")
         && detail.contains("expectedChromeWindowId")
         && detail.contains("was not present")
 }
 
-#[cfg(windows)]
 fn passive_chromium_window_candidates(
     tool: &str,
     foreground: Option<&ForegroundContext>,
@@ -15766,7 +15149,6 @@ fn passive_chromium_window_candidates(
     Ok(candidates)
 }
 
-#[cfg(windows)]
 fn format_chromium_window_candidates(candidates: &[ForegroundContext]) -> String {
     candidates
         .iter()
@@ -15788,7 +15170,6 @@ fn format_chromium_window_candidates(candidates: &[ForegroundContext]) -> String
         .join("; ")
 }
 
-#[cfg(windows)]
 fn browser_tabs_activation_visual_probe(
     window_hwnd: i64,
     phase: &str,
@@ -15840,7 +15221,6 @@ fn browser_tabs_activation_visual_probe(
     })
 }
 
-#[cfg(windows)]
 async fn browser_tabs_verify_activation_visualized(
     window_hwnd: i64,
     before_tab: &BrowserTabEntry,
@@ -15922,7 +15302,6 @@ async fn browser_tabs_verify_activation_visualized(
     }
 }
 
-#[cfg(windows)]
 fn browser_tabs_activation_visual_readback(
     status: &str,
     before: &BrowserTabsActivationVisualProbe,
@@ -15952,7 +15331,6 @@ fn browser_tabs_activation_visual_readback(
     }
 }
 
-#[cfg(windows)]
 fn browser_tab_window_title_matches_target(
     window_title: &str,
     activated_tab: &BrowserTabEntry,
@@ -15994,18 +15372,12 @@ struct BrowserScreenshotForegroundReadback {
 static BROWSER_SCREENSHOT_FOREGROUND_LOCK: tokio::sync::Mutex<()> =
     tokio::sync::Mutex::const_new(());
 
-#[cfg(windows)]
 #[derive(Clone, Debug)]
 struct BrowserScreenshotForegroundGuard {
     before: ForegroundContext,
     readback: BrowserScreenshotForegroundReadback,
 }
 
-#[cfg(not(windows))]
-#[derive(Clone, Debug, Default)]
-struct BrowserScreenshotForegroundGuard;
-
-#[cfg(windows)]
 fn prepare_browser_screenshot_foreground(
     window_hwnd: i64,
 ) -> Result<BrowserScreenshotForegroundGuard, ErrorData> {
@@ -16137,7 +15509,6 @@ fn prepare_browser_screenshot_foreground(
 /// Chrome window foreground (the extension also focuses it itself). Never take
 /// the foreground from a human whose foreground root belongs to a different
 /// process — refuse before any focus change or bridge call instead.
-#[cfg(windows)]
 fn ensure_browser_screenshot_may_take_foreground(
     window_hwnd: i64,
     before: &ForegroundContext,
@@ -16184,14 +15555,6 @@ fn ensure_browser_screenshot_may_take_foreground(
     ))
 }
 
-#[cfg(not(windows))]
-fn prepare_browser_screenshot_foreground(
-    _window_hwnd: i64,
-) -> Result<BrowserScreenshotForegroundGuard, ErrorData> {
-    Ok(BrowserScreenshotForegroundGuard)
-}
-
-#[cfg(windows)]
 fn finish_browser_screenshot_foreground(
     window_hwnd: i64,
     guard: BrowserScreenshotForegroundGuard,
@@ -16348,7 +15711,6 @@ fn finish_browser_screenshot_foreground(
     }
 }
 
-#[cfg(windows)]
 fn browser_screenshot_prepare_failure_with_restore(
     window_hwnd: i64,
     guard: BrowserScreenshotForegroundGuard,
@@ -16369,27 +15731,13 @@ fn browser_screenshot_prepare_failure_with_restore(
     }
 }
 
-#[cfg(not(windows))]
-fn finish_browser_screenshot_foreground(
-    _window_hwnd: i64,
-    _guard: BrowserScreenshotForegroundGuard,
-    _capture_error: Option<&ErrorData>,
-) -> Result<BrowserScreenshotForegroundReadback, ErrorData> {
-    Ok(BrowserScreenshotForegroundReadback::default())
-}
-
 /// Pre-capture foreground for the background (debugger) screenshot path.
-#[cfg(windows)]
 struct BrowserScreenshotBackgroundGuard {
     before: ForegroundContext,
 }
 
-#[cfg(not(windows))]
-struct BrowserScreenshotBackgroundGuard;
-
 /// `Some` when the Chrome HWND is not the OS foreground. The capture then runs
 /// in the background and never changes focus.
-#[cfg(windows)]
 fn browser_screenshot_background_guard(
     window_hwnd: i64,
 ) -> Result<Option<BrowserScreenshotBackgroundGuard>, ErrorData> {
@@ -16408,16 +15756,8 @@ fn browser_screenshot_background_guard(
     Ok(Some(BrowserScreenshotBackgroundGuard { before }))
 }
 
-#[cfg(not(windows))]
-fn browser_screenshot_background_guard(
-    _window_hwnd: i64,
-) -> Result<Option<BrowserScreenshotBackgroundGuard>, ErrorData> {
-    Ok(None)
-}
-
 /// Reads the foreground again after a background capture. It must still be
 /// the window that was in front before; Synapse never moved it.
-#[cfg(windows)]
 fn finish_browser_screenshot_background(
     window_hwnd: i64,
     guard: BrowserScreenshotBackgroundGuard,
@@ -16445,15 +15785,6 @@ fn finish_browser_screenshot_background(
     })
 }
 
-#[cfg(not(windows))]
-fn finish_browser_screenshot_background(
-    _window_hwnd: i64,
-    _guard: BrowserScreenshotBackgroundGuard,
-) -> Result<BrowserScreenshotForegroundReadback, ErrorData> {
-    Ok(BrowserScreenshotForegroundReadback::default())
-}
-
-#[cfg(windows)]
 fn read_browser_screenshot_current_foreground(
     phase: &'static str,
 ) -> Result<ForegroundContext, ErrorData> {
@@ -16467,7 +15798,6 @@ fn read_browser_screenshot_current_foreground(
     })
 }
 
-#[cfg(windows)]
 fn browser_screenshot_foreground_summary(context: &ForegroundContext) -> String {
     format!(
         "hwnd={:#x} pid={} process={:?} title={:?}",
@@ -16484,7 +15814,6 @@ pub(crate) fn validate_target_window(hwnd: i64) -> Result<(String, String), Erro
     Ok((context.window_title, context.process_name))
 }
 
-#[cfg(windows)]
 fn chrome_window_identity_error(error: synapse_a11y::A11yError) -> ErrorData {
     mcp_error(
         error_codes::ACTION_TARGET_INVALID,
@@ -16492,7 +15821,6 @@ fn chrome_window_identity_error(error: synapse_a11y::A11yError) -> ErrorData {
     )
 }
 
-#[cfg(windows)]
 fn native_chrome_window_identity(
     hwnd: i64,
     owner_id: Option<i64>,
@@ -17190,61 +16518,6 @@ async fn browser_screenshot_retry_after_bridge_disconnect(
         })
 }
 
-#[cfg(windows)]
-fn chrome_capture_visible_tab_data_url_to_bgra(
-    data_url: &str,
-    region: Option<Rect>,
-) -> Result<synapse_capture::CapturedBgraBitmap, ErrorData> {
-    let (header, encoded) = data_url.split_once(',').ok_or_else(|| {
-        mcp_error(
-            error_codes::A11Y_CDP_AXTREE_FAILED,
-            "capture_screenshot Chrome bridge returned malformed image data URL",
-        )
-    })?;
-    let header_lower = header.to_ascii_lowercase();
-    if !header_lower.starts_with("data:image/") || !header_lower.contains(";base64") {
-        return Err(mcp_error(
-            error_codes::A11Y_CDP_AXTREE_FAILED,
-            format!(
-                "capture_screenshot Chrome bridge returned unsupported image data URL header {header:?}"
-            ),
-        ));
-    }
-    let image_bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .map_err(|error| {
-            mcp_error(
-                error_codes::A11Y_CDP_AXTREE_FAILED,
-                format!("capture_screenshot could not decode bridge screenshot base64: {error}"),
-            )
-        })?;
-    let rgba = image::load_from_memory(&image_bytes)
-        .map_err(|error| {
-            mcp_error(
-                error_codes::A11Y_CDP_AXTREE_FAILED,
-                format!("capture_screenshot could not decode bridge screenshot image: {error}"),
-            )
-        })?
-        .to_rgba8();
-    let width = rgba.width();
-    let height = rgba.height();
-    let mut bgra = rgba.into_raw();
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let bitmap = synapse_capture::CapturedBgraBitmap {
-        region: bitmap_full_region(width, height)?,
-        width,
-        height,
-        bytes: bgra,
-    };
-    match region {
-        Some(region) => crop_bgra_bitmap(bitmap, region),
-        None => Ok(bitmap),
-    }
-}
-
-#[cfg(windows)]
 fn cdp_page_bitmap_to_captured_bgra(
     page_bitmap: synapse_a11y::CdpNodeBitmap,
     region: Option<Rect>,
@@ -17262,6 +16535,8 @@ struct BrowserScreenshotValidation {
     format: CaptureScreenshotFormat,
     element_target: Option<String>,
     mask_target: Option<String>,
+    /// Viewport-relative CSS area to keep from the finished picture.
+    viewport_crop: Option<Rect>,
 }
 
 fn validate_browser_screenshot_params(
@@ -17406,6 +16681,7 @@ fn validate_browser_screenshot_params(
         format,
         element_target,
         mask_target,
+        viewport_crop: None,
     })
 }
 
@@ -17596,6 +16872,27 @@ fn f64_to_i32_rounded(value: f64, label: &str) -> Result<i32, ErrorData> {
     Ok(value.round() as i32)
 }
 
+/// Cuts a CSS-pixel viewport area out of a viewport picture whose pixels may be
+/// scaled by the page zoom or display scale.
+fn crop_viewport_region(
+    bitmap: synapse_capture::CapturedBgraBitmap,
+    region: Rect,
+    viewport_css_width: f64,
+) -> Result<synapse_capture::CapturedBgraBitmap, ErrorData> {
+    validate_screenshot_region(region)?;
+    let ratio = f64::from(bitmap.width) / viewport_css_width.max(1.0);
+    let scale = |value: i32| f64_to_i32_rounded(f64::from(value) * ratio, "screenshot region");
+    crop_bgra_bitmap(
+        bitmap,
+        Rect {
+            x: scale(region.x)?,
+            y: scale(region.y)?,
+            w: scale(region.w)?.max(1),
+            h: scale(region.h)?.max(1),
+        },
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn browser_screenshot_write_response(
     params: &BrowserScreenshotParams,
@@ -17648,8 +16945,11 @@ fn browser_screenshot_write_response(
             "human OS foreground readback plus normal Chrome bridge chrome.scripting page metrics/masks/scroll and chrome.tabs.captureVisibleTab tiles stitched by synapse-mcp",
         )
     };
-    let bitmap =
+    let mut bitmap =
         stitch_browser_screenshot_tiles(&captured, validation.format, params.omit_background)?;
+    if let Some(crop) = validation.viewport_crop {
+        bitmap = crop_viewport_region(bitmap, crop, captured.clip_css.w)?;
+    }
     let bitmap_sha256 = sha256_hex(&bitmap.bytes);
     let write_params = CaptureScreenshotParams {
         path: params.path.clone(),
@@ -18318,7 +17618,7 @@ fn validate_screenshot_region(region: Rect) -> Result<(), ErrorData> {
         return Err(mcp_error(
             error_codes::CAPTURE_TARGET_INVALID,
             format!(
-                "capture_screenshot region must be non-empty: bbox=({}, {}, {}, {})",
+                "capture_screenshot region must be non-empty: bbox=({}, {}, {}, {}); without a region, name what to capture: set a tab or window with target operation=set, or pass window_hwnd",
                 region.x, region.y, region.w, region.h
             ),
         ));
@@ -18979,7 +18279,6 @@ impl SynapseService {
     /// running WinRT OCR on them (#703). UIA element-bounds resolution cannot see
     /// web nodes, so `read_text(element_id=<web node>)` routes here. Fail-loud if
     /// the browser/debug endpoint is gone or the node has no rendered box.
-    #[cfg(windows)]
     async fn read_text_web_element(
         &self,
         element_id: &synapse_core::ElementId,
@@ -19028,7 +18327,6 @@ impl SynapseService {
         )
     }
 
-    #[cfg(windows)]
     fn read_text_request_with_cache(
         &self,
         request: crate::m1::ResolvedReadTextRequest,
@@ -19041,7 +18339,6 @@ impl SynapseService {
         self.read_text_request_with_captured_bitmap(request, captured)
     }
 
-    #[cfg(windows)]
     fn read_text_request_with_captured_bitmap(
         &self,
         request: crate::m1::ResolvedReadTextRequest,
@@ -19176,17 +18473,8 @@ impl SynapseService {
         );
         Ok(result)
     }
-
-    #[cfg(not(windows))]
-    fn read_text_request_with_cache(
-        &self,
-        request: crate::m1::ResolvedReadTextRequest,
-    ) -> Result<OcrResult, ErrorData> {
-        read_text_request_uncached(&request)
-    }
 }
 
-#[cfg(windows)]
 struct CapturedOcrBitmap {
     bitmap: synapse_capture::CapturedBgraBitmap,
     capture_source: &'static str,
@@ -19195,7 +18483,6 @@ struct CapturedOcrBitmap {
     capture_region: Rect,
 }
 
-#[cfg(windows)]
 impl std::ops::Deref for CapturedOcrBitmap {
     type Target = synapse_capture::CapturedBgraBitmap;
 
@@ -19204,7 +18491,6 @@ impl std::ops::Deref for CapturedOcrBitmap {
     }
 }
 
-#[cfg(windows)]
 fn capture_ocr_bitmap(
     request: &crate::m1::ResolvedReadTextRequest,
 ) -> Result<CapturedOcrBitmap, ErrorData> {
@@ -19276,7 +18562,6 @@ fn capture_ocr_bitmap(
     }
 }
 
-#[cfg(windows)]
 fn full_bitmap_region(bitmap: &synapse_capture::CapturedBgraBitmap) -> Result<Rect, ErrorData> {
     Ok(Rect {
         x: 0,
@@ -19296,7 +18581,6 @@ fn full_bitmap_region(bitmap: &synapse_capture::CapturedBgraBitmap) -> Result<Re
     })
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct OcrCacheRow {
@@ -19320,7 +18604,6 @@ struct OcrCacheRow {
     word_count: u64,
 }
 
-#[cfg(windows)]
 fn read_ocr_cache_row(
     runtime: &ReflexRuntime,
     cache_key: &str,
@@ -19370,7 +18653,6 @@ fn read_ocr_cache_row(
     Ok(Some(row))
 }
 
-#[cfg(windows)]
 fn valid_ocr_cache_row(
     row: &OcrCacheRow,
     cache_key: &str,
@@ -19396,7 +18678,6 @@ fn valid_ocr_cache_row(
         && row.result.region == request.region
 }
 
-#[cfg(windows)]
 fn ocr_cache_key(
     request: &crate::m1::ResolvedReadTextRequest,
     bitmap_width: u32,
@@ -19420,7 +18701,6 @@ fn ocr_cache_key(
     )
 }
 
-#[cfg(windows)]
 fn lock_reflex_runtime(
     runtime: &std::sync::Arc<std::sync::Mutex<ReflexRuntime>>,
 ) -> Result<std::sync::MutexGuard<'_, ReflexRuntime>, ErrorData> {
@@ -19432,7 +18712,6 @@ fn lock_reflex_runtime(
     })
 }
 
-#[cfg(windows)]
 fn elapsed_ms_u64(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -19543,7 +18822,6 @@ const CDP_TARGET_INFO_PAGE_VITALS_SCRIPT: &str = r##"
 })()
 "##;
 
-#[cfg(windows)]
 async fn raw_cdp_page_text_info(endpoint: &str, target_id: &str) -> Option<CdpPageTextInfo> {
     Some(
         match synapse_a11y::cdp_page_text_target(
@@ -19564,7 +18842,6 @@ async fn raw_cdp_page_text_info(endpoint: &str, target_id: &str) -> Option<CdpPa
     )
 }
 
-#[cfg(windows)]
 async fn raw_cdp_page_vitals_info(endpoint: &str, target_id: &str) -> Option<CdpPageVitalsInfo> {
     Some(
         match synapse_a11y::cdp_evaluate_expression(
@@ -19594,7 +18871,6 @@ async fn raw_cdp_page_vitals_info(endpoint: &str, target_id: &str) -> Option<Cdp
     )
 }
 
-#[cfg(windows)]
 fn raw_cdp_page_text_readback_info(readback: synapse_a11y::CdpPageTextState) -> CdpPageTextInfo {
     page_text_info_from_parts(
         true,
@@ -19608,7 +18884,6 @@ fn raw_cdp_page_text_readback_info(readback: synapse_a11y::CdpPageTextState) -> 
     )
 }
 
-#[cfg(windows)]
 fn chrome_page_vitals_info(
     page_vitals: &crate::chrome_debugger_bridge::ChromeDebuggerPageVitals,
 ) -> CdpPageVitalsInfo {
@@ -19637,7 +18912,6 @@ fn chrome_page_vitals_info(
     }
 }
 
-#[cfg(windows)]
 fn chrome_largest_contentful_paint_info(
     lcp: &crate::chrome_debugger_bridge::ChromeDebuggerLargestContentfulPaint,
 ) -> CdpLargestContentfulPaintInfo {
@@ -19666,7 +18940,6 @@ fn chrome_largest_contentful_paint_info(
     }
 }
 
-#[cfg(windows)]
 fn unavailable_page_vitals_info(
     readback_source: &str,
     error_code: impl Into<String>,
@@ -19686,7 +18959,6 @@ fn unavailable_page_vitals_info(
     }
 }
 
-#[cfg(windows)]
 fn chrome_page_text_info(
     page_text: &crate::chrome_debugger_bridge::ChromeDebuggerPageText,
 ) -> CdpPageTextInfo {
@@ -19706,7 +18978,6 @@ fn chrome_page_text_info(
     )
 }
 
-#[cfg(windows)]
 fn unavailable_page_text_info(
     readback_source: &str,
     error_code: impl Into<String>,
@@ -19725,7 +18996,6 @@ fn unavailable_page_text_info(
     )
 }
 
-#[cfg(windows)]
 fn page_text_info_from_parts(
     available: bool,
     readback_source: &str,
@@ -19753,7 +19023,6 @@ fn page_text_info_from_parts(
     info
 }
 
-#[cfg(windows)]
 fn attach_page_text_injection_annotations(info: &mut CdpPageTextInfo) {
     let mut annotations = Vec::new();
     if let Some(text) = &info.text {
@@ -19892,7 +19161,6 @@ fn hex_encode(bytes: &[u8]) -> String {
     output
 }
 
-#[cfg(windows)]
 const fn ocr_backend_name(backend: OcrBackend) -> &'static str {
     match backend {
         OcrBackend::Winrt => "winrt",
@@ -20041,7 +19309,6 @@ fn vigem_capability() -> InputBackendCapability {
     }
 }
 
-#[cfg(windows)]
 fn populate_profile_hud(
     input: &mut synapse_perception::ObservationInput,
     profile: &Profile,
@@ -20061,25 +19328,6 @@ fn populate_profile_hud(
     }
 }
 
-#[cfg(not(windows))]
-fn populate_profile_hud(
-    input: &mut synapse_perception::ObservationInput,
-    profile: &Profile,
-    _profile_dir: &std::path::Path,
-) {
-    for field in &profile.hud {
-        input.hud.by_name.remove(&field.name);
-        input.hud.errors.remove(&field.name);
-        record_hud_error(
-            &mut input.hud,
-            &field.name,
-            error_codes::HUD_EXTRACTION_FAILED,
-            "profile HUD extraction requires Windows screen capture",
-        );
-    }
-}
-
-#[cfg(windows)]
 fn extract_profile_hud_field(
     field: &HudFieldSpec,
     window_bounds: Rect,
@@ -20120,10 +19368,8 @@ fn extract_profile_hud_field(
     }
 }
 
-#[cfg(windows)]
 struct HudTextProvider;
 
-#[cfg(windows)]
 impl OcrProvider for HudTextProvider {
     fn read_text(&self, region: Rect) -> PerceptionResult<Vec<TextRegion>> {
         if let Some(text_region) = bounded_uia_text_region(region) {
@@ -20133,7 +19379,6 @@ impl OcrProvider for HudTextProvider {
     }
 }
 
-#[cfg(windows)]
 fn bounded_uia_text_region(region: Rect) -> Option<TextRegion> {
     let point = region_center(region)?;
     let element = synapse_a11y::element_node_from_point(point).ok()?;
@@ -20153,7 +19398,6 @@ fn bounded_uia_text_region(region: Rect) -> Option<TextRegion> {
     })
 }
 
-#[cfg(windows)]
 const fn region_center(region: Rect) -> Option<Point> {
     if region.w <= 0 || region.h <= 0 {
         return None;
@@ -20164,7 +19408,6 @@ const fn region_center(region: Rect) -> Option<Point> {
     })
 }
 
-#[cfg(windows)]
 fn uia_text_bbox_is_bound_to_hud_region(region: Rect, bbox: Rect) -> bool {
     if region.w <= 0 || region.h <= 0 || bbox.w <= 0 || bbox.h <= 0 {
         return false;
@@ -20178,12 +19421,10 @@ fn uia_text_bbox_is_bound_to_hud_region(region: Rect, bbox: Rect) -> bool {
     bbox_area <= region_area.saturating_mul(4) && rects_intersect(region, bbox)
 }
 
-#[cfg(windows)]
 fn rect_area(rect: Rect) -> Option<i64> {
     i64::from(rect.w).checked_mul(i64::from(rect.h))
 }
 
-#[cfg(windows)]
 const fn rects_intersect(a: Rect, b: Rect) -> bool {
     let a_right = a.x.saturating_add(a.w);
     let a_bottom = a.y.saturating_add(a.h);
@@ -20192,7 +19433,6 @@ const fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.x < b_right && a_right > b.x && a.y < b_bottom && a_bottom > b.y
 }
 
-#[cfg(windows)]
 fn capture_region_gray(region: Rect) -> PerceptionResult<GrayImage> {
     let captured = synapse_capture::screen_region_to_bgra_bitmap(region).map_err(|error| {
         hud_error(format!(
@@ -20202,7 +19442,6 @@ fn capture_region_gray(region: Rect) -> PerceptionResult<GrayImage> {
     bgra_to_gray(captured.width, captured.height, &captured.bytes)
 }
 
-#[cfg(windows)]
 fn bgra_to_gray(width: u32, height: u32, bytes: &[u8]) -> PerceptionResult<GrayImage> {
     let expected_len = u64::from(width)
         .checked_mul(u64::from(height))
@@ -20231,7 +19470,6 @@ fn bgra_to_gray(width: u32, height: u32, bytes: &[u8]) -> PerceptionResult<GrayI
     Ok(image)
 }
 
-#[cfg(windows)]
 fn color_ratio_reading(
     field: &HudFieldSpec,
     screen_region: Rect,
@@ -20258,7 +19496,6 @@ fn color_ratio_reading(
     })
 }
 
-#[cfg(windows)]
 fn load_templates(
     field_name: &str,
     paths: &[String],
@@ -20276,7 +19513,6 @@ fn load_templates(
         .collect()
 }
 
-#[cfg(windows)]
 fn resolve_template_path(path: &str, profile_dir: &Path) -> PathBuf {
     let raw = Path::new(path);
     if raw.is_absolute() {
@@ -20296,7 +19532,6 @@ fn resolve_template_path(path: &str, profile_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| profile_dir.join(path))
 }
 
-#[cfg(windows)]
 fn template_label(path: &str, index: usize) -> String {
     Path::new(path)
         .file_stem()
@@ -20305,7 +19540,6 @@ fn template_label(path: &str, index: usize) -> String {
         .map_or_else(|| format!("template_{index}"), str::to_owned)
 }
 
-#[cfg(windows)]
 fn template_value(field_name: &str, path: &str, index: usize) -> PerceptionResult<u32> {
     let lower_field = field_name.to_ascii_lowercase();
     let lower = path.to_ascii_lowercase();
@@ -20526,7 +19760,6 @@ fn escape_json_pointer(segment: &str) -> String {
     segment.replace('~', "~0").replace('/', "~1")
 }
 
-#[cfg(windows)]
 fn gray_luma_stddev_0_1(region_image: &GrayImage) -> f32 {
     let mut count = 0.0_f32;
     let mut sum = 0.0_f32;
@@ -20545,7 +19778,6 @@ fn gray_luma_stddev_0_1(region_image: &GrayImage) -> f32 {
     (variance.sqrt() / 128.0).clamp(0.0, 1.0)
 }
 
-#[cfg(windows)]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn bgra_luma(b: u8, g: u8, r: u8) -> u8 {
     let luma = 0.0722_f32.mul_add(
@@ -20555,7 +19787,6 @@ fn bgra_luma(b: u8, g: u8, r: u8) -> u8 {
     luma.round().clamp(0.0, 255.0) as u8
 }
 
-#[cfg(windows)]
 fn hud_error(detail: impl Into<String>) -> PerceptionError {
     PerceptionError::HudExtractionFailed {
         detail: detail.into(),

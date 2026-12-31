@@ -414,6 +414,7 @@ Pure, deterministic prefix-matcher: given recent episodes and the mined routine 
 | `CF_OCR_CACHE` | Hours(1) | 50 | 100 |
 | `CF_TELEMETRY` | Hours(6) | 100 | 200 |
 | `CF_ACTION_LOG` | Hours(24) | 200 | 500 |
+| `CF_ACTION_CHAIN` | Days(7) | 200 | 500 |
 | `CF_PROCESS_HISTORY` | Hours(6) | 20 | 50 |
 | `CF_KV` | None | 10 | 50 |
 | `CF_TIMELINE` | Days(90) | 4096 | 8192 |

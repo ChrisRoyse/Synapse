@@ -203,12 +203,25 @@ const NATIVE_DAEMON_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 pub const MAX_NATIVE_MESSAGE_FROM_CHROME: usize = 64 * 1024 * 1024;
 const MAX_NATIVE_MESSAGE_TO_CHROME: usize = 1024 * 1024;
 const UNKNOWN_NATIVE_HOST_ID_FRAGMENT: &str = "unknown chrome debugger native host_id";
+#[cfg(windows)]
 const INSTALL_GUIDANCE: &str = "if Chrome is open and this lasts more than a minute, the user can click Reload on the Synapse Chrome Bridge card in chrome://extensions, or run scripts\\install-synapse-chrome-debugger.ps1";
+#[cfg(not(windows))]
+const INSTALL_GUIDANCE: &str = "if Chrome is open and this lasts more than a minute, the user can click Reload on the Synapse Chrome Bridge card in chrome://extensions, or run scripts/synapse-linux.sh and load the extension folder it names";
+/// How the extension gets into a Chrome profile that does not have it.
+#[cfg(windows)]
+const INSTALL_STEPS: &str = "run scripts\\install-synapse-chrome-debugger.ps1 from the interactive Windows desktop with the target Chrome profile already open; the installer deploys the bundled bridge into %LOCALAPPDATA%\\synapse\\chrome-extension\\<build-id> and auto-loads that stable unpacked directory in the active profile";
+#[cfg(not(windows))]
+const INSTALL_STEPS: &str = "run scripts/synapse-linux.sh, then the user opens chrome://extensions, switches on Developer mode, clicks Load unpacked and chooses the folder the script names";
+/// What puts the extension's files in place on this system.
+#[cfg(windows)]
+const INSTALL_SCRIPT: &str = "scripts\\install-synapse-chrome-debugger.ps1";
+#[cfg(not(windows))]
+const INSTALL_SCRIPT: &str = "scripts/synapse-linux.sh";
 const NO_ACTIVE_HOST_REPAIR_GUIDANCE: &str =
     "the extension reconnects by itself, usually within 30 seconds; do not start a second Chrome";
+#[cfg(windows)]
 const SETUP_REPAIR_MCP_GUIDANCE: &str = "mcp_setup_repair=call public MCP tool setup with operation=repair from profile=maintenance and repair.reason=chrome_bridge_build_skew";
 const TOKEN_ENV: &str = "SYNAPSE_BEARER_TOKEN";
-const APPDATA_ENV: &str = "APPDATA";
 
 #[derive(Clone, Debug)]
 pub struct NativeHostInvocation {
@@ -463,7 +476,7 @@ impl ChromeDebuggerBridgeError {
         Self {
             code: error_codes::A11Y_CDP_DEBUGGER_WARNING_UNSUPPRESSED,
             detail: format!(
-                "Synapse Chrome Bridge refused unsupported attach-capable command {command_kind:?} before queueing any Chrome command; hwnd={hwnd} reason=only explicit browser_debugger-profile lanes may use chrome.debugger for Runtime.evaluate page eval, Page.addScriptToEvaluateOnNewDocument init scripts, cdpInput target-scoped hover/tap/active-tab drag, viewportEmulation, deviceEmulation, geolocationEmulation, localeEmulation, mediaEmulation, and networkConditions plus inactive-tab synthetic mouse drag, while this command still requires a dedicated raw-CDP automation profile{external_surface_hint} remediation=run scripts\\install-synapse-chrome-debugger.ps1 and browser_debugger.reload_bridge to ensure the current bridge is installed, then set profile=browser_debugger through the public profile facade with confirm_break_glass=true and a reason for supported browser instrumentation, or use raw CDP from a dedicated Synapse-launched automation profile for full DOM/action CDP or screenshots"
+                "Synapse Chrome Bridge refused unsupported attach-capable command {command_kind:?} before queueing any Chrome command; hwnd={hwnd} reason=only explicit browser_debugger-profile lanes may use chrome.debugger for Runtime.evaluate page eval, Page.addScriptToEvaluateOnNewDocument init scripts, cdpInput target-scoped hover/tap/active-tab drag, viewportEmulation, deviceEmulation, geolocationEmulation, localeEmulation, mediaEmulation, and networkConditions plus inactive-tab synthetic mouse drag, while this command still requires a dedicated raw-CDP automation profile{external_surface_hint} remediation=run {INSTALL_SCRIPT} and browser_debugger.reload_bridge to ensure the current bridge is installed, then set profile=browser_debugger through the public profile facade with confirm_break_glass=true and a reason for supported browser instrumentation, or use raw CDP from a dedicated Synapse-launched automation profile for full DOM/action CDP or screenshots"
             ),
         }
     }
@@ -507,7 +520,7 @@ fn synapse_chrome_self_permission_warning(rows: &[String], policy_shield_present
     let formatted = format_external_chrome_popup_risks(rows);
     if !active_rows.is_empty() {
         return format!(
-            "synapse_chrome_bridge_permission_blocking=true self_risk_scope=active_synapse_bridge_native_messaging_permission self_risk_count={} self_active_risk_count={} synapse_chrome_bridge_permission_risk={} remediation=normal bridge commands fail closed while the Synapse extension profile row still exposes active/manifest nativeMessaging; rerun scripts\\install-synapse-chrome-debugger.ps1 to preserve the self ExtensionSettings blocked_permissions shield and reload the existing Chrome extension through browser_debugger.reload_bridge when available",
+            "synapse_chrome_bridge_permission_blocking=true self_risk_scope=active_synapse_bridge_native_messaging_permission self_risk_count={} self_active_risk_count={} synapse_chrome_bridge_permission_risk={} remediation=normal bridge commands fail closed while the Synapse extension profile row still exposes active/manifest nativeMessaging; rerun {INSTALL_SCRIPT} to preserve the self ExtensionSettings blocked_permissions shield and reload the existing Chrome extension through browser_debugger.reload_bridge when available",
             rows.len(),
             active_rows.len(),
             formatted
@@ -724,13 +737,9 @@ fn synapse_chrome_profile_install_state() -> SynapseChromeProfileInstallState {
 }
 
 fn scan_chrome_profiles_uncached() -> ChromeProfileScan {
-    let Some(local_appdata) = std::env::var_os("LOCALAPPDATA") else {
-        return ChromeProfileScan::not_scanned("localappdata_missing");
+    let Some(user_data_root) = synapse_core::host_dirs::chrome_user_data() else {
+        return ChromeProfileScan::not_scanned("chrome_user_data_dir_unknown");
     };
-    let user_data_root = PathBuf::from(local_appdata)
-        .join("Google")
-        .join("Chrome")
-        .join("User Data");
     let active_profile_candidates = chrome_active_profile_candidates(&user_data_root);
     let Ok(profile_dirs) = std::fs::read_dir(&user_data_root) else {
         return ChromeProfileScan {
@@ -950,6 +959,14 @@ fn scan_chrome_profiles_uncached() -> ChromeProfileScan {
                 .find(|path| path.join("service_worker.js").is_file())
                 .or_else(|| paths.iter().next().map(PathBuf::from))
         });
+    // On Linux the user loads the extension by hand from the one folder setup fills.
+    // Chrome saves that only later, and other browsers save it elsewhere.
+    #[cfg(target_os = "linux")]
+    let active_profile_extension_path = active_profile_extension_path.or_else(|| {
+        synapse_core::host_dirs::local()
+            .map(|dir| dir.join("synapse/chrome-extension/active"))
+            .filter(|dir| dir.join("service_worker.js").is_file())
+    });
     let (active_profile_service_worker_sha256, active_profile_service_worker_error) =
         match active_profile_extension_path.as_ref() {
             Some(extension_path) => {
@@ -1001,7 +1018,7 @@ fn scan_chrome_profiles_uncached() -> ChromeProfileScan {
     ChromeProfileScan {
         install_state: SynapseChromeProfileInstallState {
             detail: format!(
-                "synapse_chrome_bridge_profile_installation scanned=true installed={} user_data_root={} profile_count={} installed_profile_count={} installed_profiles={} active_profile={} active_profile_installed={} active_profile_extension_path={} active_profile_service_worker_sha256={} active_profile_service_worker_error={} profile_dir_error_count={} profile_file_type_error_count={} preference_read_error_count={} parse_error_count={} reason={} cdp_bridge_reload_can_install_absent_extension=false remediation=run scripts\\install-synapse-chrome-debugger.ps1 from the interactive Windows desktop with the target Chrome profile already open; the installer deploys the bundled bridge into %LOCALAPPDATA%\\synapse\\chrome-extension\\<build-id> and auto-loads that stable unpacked directory in the active profile. browser_debugger.reload_bridge can only reload an already-registered bridge host and cannot install an absent Chrome extension",
+                "synapse_chrome_bridge_profile_installation scanned=true installed={} user_data_root={} profile_count={} installed_profile_count={} installed_profiles={} active_profile={} active_profile_installed={} active_profile_extension_path={} active_profile_service_worker_sha256={} active_profile_service_worker_error={} profile_dir_error_count={} profile_file_type_error_count={} preference_read_error_count={} parse_error_count={} reason={} cdp_bridge_reload_can_install_absent_extension=false remediation={INSTALL_STEPS}. browser_debugger.reload_bridge can only reload an already-registered bridge host and cannot install an absent Chrome extension",
                 installed,
                 quote_detail_value(&user_data_root.to_string_lossy()),
                 profile_count,
@@ -1408,7 +1425,7 @@ fn ensure_normal_bridge_external_popup_suppressed(
         return Err(ChromeDebuggerBridgeError {
             code: error_codes::A11Y_CDP_DEBUGGER_WARNING_UNSUPPRESSED,
             detail: format!(
-                "normal Synapse Chrome Bridge refused command {command_kind:?} before queueing any Chrome tabs/scripting command; hwnd={hwnd} reason=Synapse Chrome Bridge profile still exposes active nativeMessaging permission synapse_chrome_bridge_permission_risk={} remediation=rerun scripts\\install-synapse-chrome-debugger.ps1 so the HKCU ExtensionSettings self-shield blocks nativeMessaging for the Synapse extension ID, then reload the existing bridge through browser_debugger.reload_bridge or keep commands failed closed until Chrome reloads it",
+                "normal Synapse Chrome Bridge refused command {command_kind:?} before queueing any Chrome tabs/scripting command; hwnd={hwnd} reason=Synapse Chrome Bridge profile still exposes active nativeMessaging permission synapse_chrome_bridge_permission_risk={} remediation=rerun {INSTALL_SCRIPT} so the HKCU ExtensionSettings self-shield blocks nativeMessaging for the Synapse extension ID, then reload the existing bridge through browser_debugger.reload_bridge or keep commands failed closed until Chrome reloads it",
                 format_external_chrome_popup_risks(&self_active_risks)
             ),
         });
@@ -1935,13 +1952,9 @@ fn chrome_user_data_dir_state_label(path: Option<&str>) -> &'static str {
 }
 
 fn chrome_layout_default_user_data_dir(path: &str) -> bool {
-    let Some(default_dir) = std::env::var_os("LOCALAPPDATA") else {
+    let Some(default_dir) = synapse_core::host_dirs::chrome_user_data() else {
         return false;
     };
-    let default_dir = PathBuf::from(default_dir)
-        .join("Google")
-        .join("Chrome")
-        .join("User Data");
     let candidate = normalize_chrome_process_path(path);
     let default_dir = normalize_chrome_process_path(default_dir.to_string_lossy().as_ref());
     candidate == default_dir || candidate.starts_with(&format!("{default_dir}\\"))
@@ -3588,50 +3601,6 @@ pub struct ChromeDebuggerFramesResult {
     #[serde(default)]
     pub target_selection_reason: String,
     #[serde(default)]
-    pub extension_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ChromeDebuggerCaptureVisibleTabResult {
-    pub target_id: String,
-    pub tab_id: u32,
-    #[serde(default)]
-    pub chrome_window_id: Option<i64>,
-    #[serde(default)]
-    pub chrome_window_focused: Option<bool>,
-    #[serde(default)]
-    pub chrome_window_state: String,
-    #[serde(default)]
-    pub url: String,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub ready_state: String,
-    #[serde(default)]
-    pub before_active: bool,
-    #[serde(default)]
-    pub active_for_capture: bool,
-    #[serde(default)]
-    pub before_highlighted: bool,
-    #[serde(default)]
-    pub highlighted_for_capture: bool,
-    #[serde(default)]
-    pub previous_active_tab_id: Option<u32>,
-    #[serde(default)]
-    pub restored_previous_active: bool,
-    #[serde(default)]
-    pub image_format: String,
-    pub image_data_url: String,
-    #[serde(default)]
-    pub image_data_url_len: usize,
-    #[serde(default)]
-    pub capture_attempt_count: usize,
-    #[serde(default)]
-    pub capture_attempts: Vec<ChromeDebuggerCaptureAttempt>,
-    #[serde(default)]
-    pub readback_backend: String,
-    pub target_candidate_count: u32,
-    pub target_selection_reason: String,
     pub extension_id: Option<String>,
 }
 
@@ -5556,6 +5525,12 @@ fn bridge_build_id_stale_reason(
     ))
 }
 
+#[cfg(not(windows))]
+fn setup_repair_guidance() -> String {
+    "run scripts/synapse-linux.sh from the Synapse source folder, then the user clicks Reload on the Synapse Chrome Bridge card in chrome://extensions".to_owned()
+}
+
+#[cfg(windows)]
 fn setup_repair_guidance() -> String {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let source_dir = manifest_dir.parent().and_then(Path::parent);
@@ -7340,6 +7315,12 @@ pub async fn node_value(
     })
 }
 
+/// A headless or Wayland Chrome has no desktop window: its bounds are empty and its title
+/// is made up, so the title must not be compared with real Chrome windows.
+fn known_window_title(bounds: Option<Rect>, title: Option<&str>) -> Option<&str> {
+    title.filter(|_| bounds.is_none_or(|bounds| bounds.w > 0 && bounds.h > 0))
+}
+
 pub async fn open_tab(
     hwnd: i64,
     url: &str,
@@ -7349,6 +7330,14 @@ pub async fn open_tab(
     expected_window_title: Option<&str>,
 ) -> Result<ChromeDebuggerOpenTabResult, ChromeDebuggerBridgeError> {
     ensure_normal_bridge_external_popup_suppressed(hwnd, "openTab")?;
+    // Such a Chrome holds all its windows under one id, so any of them will do.
+    let expected_chrome_window_id = match expected_chrome_window_id {
+        None if expected_window_bounds.is_some_and(|bounds| bounds.w <= 0) => {
+            let listed = list_tabs(hwnd, None, None, None).await?;
+            listed.tabs.iter().find_map(|tab| tab.chrome_window_id)
+        }
+        known => known,
+    };
     let result = bridge()
         .send_command(
             "openTab",
@@ -7363,7 +7352,7 @@ pub async fn open_tab(
                     "w": bounds.w,
                     "h": bounds.h,
                 })),
-                "expectedWindowTitle": expected_window_title,
+                "expectedWindowTitle": known_window_title(expected_window_bounds, expected_window_title),
             }),
         )
         .await?;
@@ -7393,7 +7382,7 @@ pub async fn list_tabs(
                     "w": bounds.w,
                     "h": bounds.h,
                 })),
-                "expectedWindowTitle": expected_window_title,
+                "expectedWindowTitle": known_window_title(expected_window_bounds, expected_window_title),
             }),
         )
         .await?;
@@ -7469,7 +7458,7 @@ pub async fn target_info(
                     "w": bounds.w,
                     "h": bounds.h,
                 })),
-                "expectedWindowTitle": expected_window_title,
+                "expectedWindowTitle": known_window_title(expected_window_bounds, expected_window_title),
             }),
         )
         .await?;
@@ -7731,17 +7720,6 @@ pub async fn frames(
             "decode Chrome debugger frames response: {error}"
         ))
     })
-}
-
-pub async fn capture_visible_tab(
-    hwnd: i64,
-    _target_id: &str,
-    _expected_chrome_window_id: Option<i64>,
-) -> Result<ChromeDebuggerCaptureVisibleTabResult, ChromeDebuggerBridgeError> {
-    Err(ChromeDebuggerBridgeError::normal_bridge_attach_disabled(
-        hwnd,
-        "capturePageScreenshot",
-    ))
 }
 
 pub async fn page_screenshot(
@@ -9508,8 +9486,8 @@ fn load_token_value() -> anyhow::Result<String> {
 }
 
 fn token_file_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os(APPDATA_ENV)?;
-    Some(PathBuf::from(appdata).join("synapse").join("token.txt"))
+    let appdata = synapse_core::host_dirs::config()?;
+    Some(appdata.join("synapse").join("token.txt"))
 }
 
 fn normalize_token(raw: &str) -> anyhow::Result<String> {

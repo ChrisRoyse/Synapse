@@ -987,6 +987,15 @@ const FACADE_TOOL_CONTRACTS: &[FacadeToolContractSpec] = &[
                 "narrow the time/tool/status filters or inspect CF_ACTION_LOG health",
             ),
             op(
+                "verify_log",
+                false,
+                false,
+                "CF_ACTION_LOG rows + CF_ACTION_CHAIN links",
+                None,
+                error_codes::STORAGE_READ_FAILED,
+                "inspect the storage health of CF_ACTION_LOG and CF_ACTION_CHAIN and retry",
+            ),
+            op(
                 "lifecycle_events",
                 false,
                 false,
@@ -3683,10 +3692,14 @@ fn sorted_missing_names(expected: &[String], actual: &[String]) -> Vec<String> {
 }
 
 fn env_path_checked<const N: usize>(env_name: &str, parts: [&str; N]) -> Result<PathBuf, String> {
-    let Some(root) = std::env::var_os(env_name) else {
-        return Err(format!("{env_name} environment variable is not set"));
+    let root = match env_name {
+        "APPDATA" => synapse_core::host_dirs::config(),
+        "LOCALAPPDATA" => synapse_core::host_dirs::local(),
+        _ => std::env::var_os(env_name).map(PathBuf::from),
     };
-    let mut path = PathBuf::from(root);
+    let Some(mut path) = root else {
+        return Err(format!("{env_name} folder of this user is unknown"));
+    };
     for part in parts {
         path.push(part);
     }

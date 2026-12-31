@@ -45,7 +45,7 @@ fn ttl_to_ns(ttl: RetentionTtl) -> Option<u64> {
     }
 }
 
-fn extract_ts_ns(value: &[u8]) -> Option<u64> {
+pub(crate) fn extract_ts_ns(value: &[u8]) -> Option<u64> {
     let field_start = value
         .windows(TS_NS_FIELD.len())
         .position(|window| window == TS_NS_FIELD)?;
@@ -78,7 +78,7 @@ fn skip_json_ws(value: &[u8], mut index: usize) -> usize {
     index
 }
 
-fn current_time_ns() -> u64 {
+pub(crate) fn current_time_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| {

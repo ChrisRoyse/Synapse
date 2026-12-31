@@ -302,6 +302,9 @@ pub(super) fn shell_status_params(
     if params.idempotency_key.is_some() {
         unexpected.push("idempotency_key");
     }
+    if params.watch_files.is_some() {
+        unexpected.push("watch_files");
+    }
     shell_unexpected_fields(ShellOperation::Status, &params, &unexpected)?;
     let job_id = require_shell_text(
         ShellOperation::Status,
@@ -347,6 +350,9 @@ pub(super) fn shell_cancel_params(
     }
     if params.tail_bytes.is_some() {
         unexpected.push("tail_bytes");
+    }
+    if params.watch_files.is_some() {
+        unexpected.push("watch_files");
     }
     shell_unexpected_fields(ShellOperation::Cancel, &params, &unexpected)?;
     let job_id = require_shell_text(

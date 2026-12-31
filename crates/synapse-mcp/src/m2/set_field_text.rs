@@ -195,7 +195,6 @@ pub(crate) fn validate_set_field_text_locator(
 /// Resolves the delivery tier from the element id and live target metadata.
 /// Fail-loud: a malformed id or unreadable target context is an error, not a
 /// guess.
-#[cfg(windows)]
 pub(crate) fn set_field_text_route(element_id: &ElementId) -> Result<SetFieldTextRoute, ErrorData> {
     if let Some(backend_node_id) = synapse_a11y::cdp_backend_from_element_id(element_id) {
         return Ok(SetFieldTextRoute::Web { backend_node_id });
@@ -234,13 +233,6 @@ pub(crate) fn set_field_text_route(element_id: &ElementId) -> Result<SetFieldTex
     Ok(SetFieldTextRoute::NativeBackground)
 }
 
-#[cfg(not(windows))]
-pub(crate) fn set_field_text_route(
-    _element_id: &ElementId,
-) -> Result<SetFieldTextRoute, ErrorData> {
-    Ok(SetFieldTextRoute::NativeBackground)
-}
-
 /// Same predicate `act_type` uses to refuse Chromium UIA `ValuePattern`
 /// mutation (#686): an enabled, keyboard-focusable Value target with an
 /// editable role or a Text pattern must take the foreground keyboard route.
@@ -263,7 +255,6 @@ pub(crate) fn chromium_editable_requires_foreground(
 /// debugger extension transport has no replace primitive, so its absence is a
 /// precise refusal (use the foreground tier after `act_focus_window`), never
 /// a degraded append.
-#[cfg(windows)]
 pub(crate) async fn act_set_field_text_web(
     params: &ActSetFieldTextParams,
     backend_node_id: i64,
@@ -530,7 +521,6 @@ fn normalize_field_text(value: &str) -> String {
         .map_or_else(|| normalized.clone(), str::to_owned)
 }
 
-#[cfg(windows)]
 fn cdp_tier_error(
     element_id: &ElementId,
     backend_node_id: i64,

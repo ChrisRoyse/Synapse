@@ -1,10 +1,10 @@
 use synapse_core::{ElementId, MouseButton, Point};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use crate::ActionError;
 use crate::{ActionBackend, ActionResult, EmitState};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod resolver;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -50,7 +50,7 @@ pub struct CoordinateFallbackPlan {
 /// On Windows, `synapse_a11y::re_resolve` failures are mapped to
 /// `ACTION_ELEMENT_NOT_RESOLVED`. Missing semantic patterns are reported as
 /// `ACTION_ELEMENT_PATTERN_UNSUPPORTED`; no coordinate click is attempted.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn invoke_element(element_id: &ElementId) -> ActionResult<()> {
     match synapse_a11y::click_element_action(element_id)
         .map_err(|error| a11y_error_to_action(element_id, error))?
@@ -71,7 +71,7 @@ pub fn invoke_element(element_id: &ElementId) -> ActionResult<()> {
 ///
 /// Always returns `ACTION_BACKEND_UNAVAILABLE` because UI Automation
 /// `InvokePattern` dispatch is Windows-only.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn invoke_element(element_id: &ElementId) -> ActionResult<()> {
     Err(ActionError::BackendUnavailable {
         detail: format!("UI Automation InvokePattern requires Windows for element {element_id}"),
@@ -89,7 +89,7 @@ pub fn invoke_element(element_id: &ElementId) -> ActionResult<()> {
 /// Returns `ACTION_ELEMENT_NOT_RESOLVED` when UIA re-resolution fails,
 /// `ACTION_ELEMENT_PATTERN_UNSUPPORTED` when the element exposes no supported
 /// click pattern, or a backend-specific action error if UIA dispatch fails.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn click_element_or_fallback<B>(
     element_id: &ElementId,
     _backend: &B,
@@ -144,7 +144,7 @@ where
 ///
 /// Always returns `ACTION_BACKEND_UNAVAILABLE` because UI Automation
 /// `InvokePattern` dispatch and bounding-rectangle fallback are Windows-only.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn click_element_or_fallback<B>(
     element_id: &ElementId,
     _backend: &B,
@@ -159,7 +159,7 @@ where
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[expect(
     dead_code,
     reason = "reserved for element-target action paths that need screen-point readback"
@@ -170,7 +170,7 @@ pub(crate) fn element_screen_point(element_id: &ElementId) -> ActionResult<Point
     resolver::coordinate_fallback_plan(element_id, rect).map(|plan| plan.screen_point)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 #[expect(
     dead_code,
     reason = "reserved for element-target action paths that need screen-point readback"
@@ -181,7 +181,7 @@ pub(crate) fn element_screen_point(element_id: &ElementId) -> ActionResult<Point
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn a11y_error_to_action(
     element_id: &ElementId,
     error: synapse_a11y::A11yError,
@@ -223,7 +223,7 @@ fn a11y_error_to_action(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn stale_provider_failure(detail: &str) -> bool {
     let detail = detail.to_ascii_lowercase();
     detail.contains("event was unable to invoke any of the subscribers")

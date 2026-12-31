@@ -18,17 +18,16 @@ use crate::m2::postcondition::{
 };
 use crate::m2::{
     ActClickPostcondition, ActClickTierAttempt, ActStrokePlan, CLICK_REASON_NO_OBSERVED_DELTA,
-    CLICK_TIER_FOREGROUND, CLICK_TIER_POSTMESSAGE, ForegroundClickPolicy, HwndKeyboardTargetState,
-    OperatorPanicActionBoundary, PressBackend, ResolvedKeymapPress, TypeBackend,
-    act_click_postmessage_with_params, act_focus_window_with_boundary,
+    ForegroundClickPolicy, HwndKeyboardTargetState, OperatorPanicActionBoundary, PressBackend,
+    ResolvedKeymapPress, TypeBackend, act_focus_window_with_boundary,
     act_keymap_response_from_press, act_pad_with_handle_and_boundary, act_press_cdp_target,
     act_press_normalized_labels, act_press_postmessage_target, act_press_with_handle_and_boundary,
     act_scroll_with_handle_and_boundary, act_set_value_with_boundary, act_stroke_cdp_target,
     act_stroke_error_details, act_stroke_request_details, act_stroke_with_handle_and_boundary,
     act_type_with_handle_and_boundary, action_from_press_params, action_from_type_params,
-    attach_click_tier_attempts, click_params_can_route_background_first,
-    click_target_foreground_guard_hwnds, click_target_root_hwnd, click_tier_delivered,
-    click_tier_failed, emitted_text, hwnd_keyboard_target_state, resolve_keymap_press,
+    attach_click_tier_attempts, click_target_foreground_guard_hwnds, click_target_root_hwnd,
+    click_tier_delivered, click_tier_failed, emitted_text, hwnd_keyboard_target_state,
+    resolve_keymap_press,
 };
 use rmcp::{RoleServer, model::ErrorCode, service::RequestContext};
 use schemars::JsonSchema;
@@ -845,7 +844,6 @@ impl SynapseService {
             "readback=act_set_field_text route resolved"
         );
         match route {
-            #[cfg(windows)]
             crate::m2::SetFieldTextRoute::Web { backend_node_id } => {
                 self.act_set_field_text_background_guarded(params, |params| {
                     Box::pin(crate::m2::act_set_field_text_web(
@@ -856,11 +854,6 @@ impl SynapseService {
                 })
                 .await
             }
-            #[cfg(not(windows))]
-            crate::m2::SetFieldTextRoute::Web { .. } => Err(mcp_error(
-                error_codes::TOOL_INTERNAL_ERROR,
-                "act_set_field_text web tier is only available on Windows",
-            )),
             crate::m2::SetFieldTextRoute::ChromiumForeground {
                 root_hwnd,
                 process_name,
@@ -2169,7 +2162,6 @@ async fn maybe_auto_wait_for_actionability(
             format!("{tool} auto_wait=true requires a CDP web element_id target"),
         )
     })?;
-    #[cfg(windows)]
     {
         auto_wait_for_actionability(
             service,
@@ -2184,25 +2176,8 @@ async fn maybe_auto_wait_for_actionability(
         )
         .await
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (
-            service,
-            request_context,
-            element_id,
-            explicit_window_hwnd,
-            explicit_cdp_target_id,
-            requirement,
-            boundary,
-        );
-        Err(mcp_error(
-            error_codes::A11Y_NOT_AVAILABLE,
-            format!("{tool} auto_wait actionability is only available on Windows in this build"),
-        ))
-    }
 }
 
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 async fn auto_wait_for_actionability(
     service: &SynapseService,
@@ -2351,7 +2326,6 @@ async fn auto_wait_for_actionability(
     }
 }
 
-#[cfg(windows)]
 fn actionability_satisfies_requirement(
     actionability: &synapse_a11y::CdpActionabilityResult,
     requirement: ActionabilityAutoWaitRequirement,
@@ -2372,7 +2346,6 @@ fn actionability_failure_is_relevant(
     ) || (requirement.includes_editable() && predicate == "editable")
 }
 
-#[cfg(windows)]
 fn actionability_relevant_failures(
     actionability: &synapse_a11y::CdpActionabilityResult,
     requirement: ActionabilityAutoWaitRequirement,
@@ -2391,7 +2364,6 @@ fn actionability_relevant_failures(
         .collect()
 }
 
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn actionability_auto_wait_timeout_error(
     tool: &'static str,
@@ -2770,70 +2742,25 @@ impl SynapseService {
         )
         .await
         {
+            // Delivered means delivered: a click without a visible effect may still
+            // have worked, and a second one could send or pay twice.
             Ok(response) => {
-                match self
-                    .verify_click_response(
-                        response,
-                        before.clone(),
-                        verify_timeout_ms,
-                        target_window_hwnd,
-                    )
+                self.verify_click_response(response, before, verify_timeout_ms, target_window_hwnd)
                     .await
-                {
-                    Ok(response) => Ok(response),
-                    Err(error)
-                        if can_route_click_element_background_first(
-                            &params,
-                            recording.as_ref(),
-                        ) && should_try_next_click_tier(&error) =>
-                    {
-                        let tier_attempts = click_tier_attempts_from_error(&error);
-                        if should_try_click_postmessage_tier(&tier_attempts) {
-                            self.act_click_try_postmessage_then_foreground(
-                                handle,
-                                recording,
-                                params,
-                                before,
-                                verify_timeout_ms,
-                                target_window_hwnd,
-                                tier_attempts,
-                                foreground_click_policy,
-                                boundary,
-                            )
-                            .await
-                        } else if should_try_click_foreground_tier(&tier_attempts) {
-                            self.act_click_try_foreground(
-                                handle,
-                                recording,
-                                params,
-                                before,
-                                verify_timeout_ms,
-                                target_window_hwnd,
-                                tier_attempts,
-                                foreground_click_policy,
-                                boundary,
-                            )
-                            .await
-                        } else {
-                            Err(error)
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
             }
             Err(error) if click_postdispatch_readback_failed(&error) => {
                 match self
                     .reconcile_click_postdispatch_error(
                         &params,
                         &error,
-                        before.clone(),
+                        before,
                         verify_timeout_ms,
                         target_window_hwnd,
                         started,
                     )
                     .await
                 {
-                    Ok(response) => return Ok(response),
+                    Ok(response) => Ok(response),
                     Err(verify_error) => {
                         tracing::warn!(
                             code = click_error_data_code(&verify_error)
@@ -2842,153 +2769,13 @@ impl SynapseService {
                             original_error_code = click_error_data_code(&error)
                                 .unwrap_or(error_codes::ACTION_TARGET_INVALID),
                             detail = %verify_error.message,
-                            "act_click post-dispatch UIA readback error was not reconciled by target-window SoT; considering next eligible delivery tier"
+                            "act_click was dispatched, but its readback failed and the target window shows no change"
                         );
+                        Err(error)
                     }
-                }
-                if !can_route_click_element_background_first(&params, recording.as_ref())
-                    || !should_try_next_click_tier(&error)
-                {
-                    return Err(error);
-                }
-                let tier_attempts = click_tier_attempts_from_error(&error);
-                if should_try_click_postmessage_tier(&tier_attempts) {
-                    self.act_click_try_postmessage_then_foreground(
-                        handle,
-                        recording,
-                        params,
-                        before,
-                        verify_timeout_ms,
-                        target_window_hwnd,
-                        tier_attempts,
-                        foreground_click_policy,
-                        boundary,
-                    )
-                    .await
-                } else if should_try_click_foreground_tier(&tier_attempts) {
-                    self.act_click_try_foreground(
-                        handle,
-                        recording,
-                        params,
-                        before,
-                        verify_timeout_ms,
-                        target_window_hwnd,
-                        tier_attempts,
-                        foreground_click_policy,
-                        boundary,
-                    )
-                    .await
-                } else {
-                    Err(error)
                 }
             }
             Err(error) => Err(error),
-        }
-    }
-
-    async fn act_click_try_postmessage_then_foreground(
-        &self,
-        handle: ActionHandle,
-        recording: Option<Arc<RecordingBackend>>,
-        params: ActClickParams,
-        before: ClickDeltaSignature,
-        verify_timeout_ms: u32,
-        target_window_hwnd: Option<i64>,
-        tier_attempts: Vec<ActClickTierAttempt>,
-        foreground_click_policy: ForegroundClickPolicy,
-        boundary: OperatorPanicActionBoundary,
-    ) -> Result<ActClickResponse, ErrorData> {
-        match act_click_postmessage_with_params(&params, tier_attempts, boundary).await {
-            Ok(response) => {
-                match self
-                    .verify_click_response(
-                        response,
-                        before.clone(),
-                        verify_timeout_ms,
-                        target_window_hwnd,
-                    )
-                    .await
-                {
-                    Ok(response) => Ok(response),
-                    Err(error) if should_try_next_click_tier(&error) => {
-                        let tier_attempts = click_tier_attempts_from_error(&error);
-                        if should_try_click_foreground_tier(&tier_attempts) {
-                            self.act_click_try_foreground(
-                                handle,
-                                recording,
-                                params,
-                                before,
-                                verify_timeout_ms,
-                                target_window_hwnd,
-                                tier_attempts,
-                                foreground_click_policy,
-                                boundary,
-                            )
-                            .await
-                        } else {
-                            Err(error)
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            Err(error) if should_try_next_click_tier(&error) => {
-                let tier_attempts = click_tier_attempts_from_error(&error);
-                if should_try_click_foreground_tier(&tier_attempts) {
-                    self.act_click_try_foreground(
-                        handle,
-                        recording,
-                        params,
-                        before,
-                        verify_timeout_ms,
-                        target_window_hwnd,
-                        tier_attempts,
-                        foreground_click_policy,
-                        boundary,
-                    )
-                    .await
-                } else {
-                    Err(error)
-                }
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    async fn act_click_try_foreground(
-        &self,
-        handle: ActionHandle,
-        recording: Option<Arc<RecordingBackend>>,
-        mut params: ActClickParams,
-        before: ClickDeltaSignature,
-        verify_timeout_ms: u32,
-        target_window_hwnd: Option<i64>,
-        prior_attempts: Vec<ActClickTierAttempt>,
-        foreground_click_policy: ForegroundClickPolicy,
-        boundary: OperatorPanicActionBoundary,
-    ) -> Result<ActClickResponse, ErrorData> {
-        params.use_invoke_pattern = false;
-        match act_click_with_handle_and_lease(
-            handle,
-            recording,
-            params,
-            foreground_click_policy,
-            boundary,
-        )
-        .await
-        {
-            Ok(mut response) => {
-                let current_attempts = std::mem::take(&mut response.tier_attempts);
-                response.tier_attempts =
-                    merge_click_tier_attempts(prior_attempts, current_attempts);
-                self.verify_click_response(response, before, verify_timeout_ms, target_window_hwnd)
-                    .await
-            }
-            Err(error) => {
-                let mut tier_attempts = prior_attempts;
-                tier_attempts.extend(click_tier_attempts_from_error(&error));
-                Err(attach_click_tier_attempts(error, tier_attempts))
-            }
         }
     }
 
@@ -4142,6 +3929,17 @@ impl SynapseService {
                 .act_press_cdp_background_target(window_hwnd, cdp_target_id, params, boundary)
                 .await
                 .map(Some),
+            // Linux programs take keys only from the real keyboard. An agent that was
+            // allowed to bring its window forward may use it, on that window only.
+            #[cfg(target_os = "linux")]
+            SessionTarget::Window { hwnd }
+                if synapse_action::lease::status().owner_session_id == session_id
+                    && session_id.is_some()
+                    && synapse_a11y::foreground_root_identity()
+                        .is_ok_and(|front| front.root_hwnd == hwnd) =>
+            {
+                Ok(None)
+            }
             SessionTarget::Window { hwnd } => self
                 .act_press_postmessage_background_target(hwnd, params, boundary)
                 .await
@@ -4941,7 +4739,6 @@ fn act_type_requires_foreground_route(
     params.into_element.is_none() || fallback_target.is_some()
 }
 
-#[cfg(windows)]
 fn act_type_chromium_foreground_fallback_target(
     element_id: Option<&ElementId>,
 ) -> Result<Option<ActTypeForegroundFallbackTarget>, ErrorData> {
@@ -4998,13 +4795,6 @@ fn act_type_chromium_foreground_fallback_target(
         name_len: metadata.name.chars().count(),
         value_len: metadata.value.as_ref().map(|value| value.chars().count()),
     }))
-}
-
-#[cfg(not(windows))]
-fn act_type_chromium_foreground_fallback_target(
-    _element_id: Option<&ElementId>,
-) -> Result<Option<ActTypeForegroundFallbackTarget>, ErrorData> {
-    Ok(None)
 }
 
 fn chromium_editable_value_pattern_requires_foreground_fallback(
@@ -5245,25 +5035,6 @@ fn act_press_policy_invalid_regex(
     )
 }
 
-fn can_route_click_element_background_first(
-    params: &ActClickParams,
-    recording: Option<&Arc<RecordingBackend>>,
-) -> bool {
-    recording.is_none() && click_params_can_route_background_first(params)
-}
-
-fn should_try_next_click_tier(error: &ErrorData) -> bool {
-    match click_error_data_code(error) {
-        Some(
-            error_codes::ACTION_ELEMENT_PATTERN_UNSUPPORTED
-            | error_codes::ACTION_NO_OBSERVED_DELTA
-            | error_codes::ACTION_BACKEND_UNAVAILABLE,
-        ) => true,
-        Some(error_codes::ACTION_TARGET_INVALID) => click_postdispatch_readback_failed(error),
-        _ => false,
-    }
-}
-
 fn click_postdispatch_readback_failed(error: &ErrorData) -> bool {
     let detail = click_error_detail(error).to_ascii_lowercase();
     (detail.contains("togglepattern.toggle returned") && detail.contains("togglestate stayed"))
@@ -5291,20 +5062,6 @@ fn click_error_detail(error: &ErrorData) -> String {
     detail
 }
 
-fn should_try_click_postmessage_tier(tier_attempts: &[ActClickTierAttempt]) -> bool {
-    !click_tier_attempted(tier_attempts, CLICK_TIER_POSTMESSAGE)
-        && !click_tier_attempted(tier_attempts, CLICK_TIER_FOREGROUND)
-}
-
-fn should_try_click_foreground_tier(tier_attempts: &[ActClickTierAttempt]) -> bool {
-    click_tier_attempted(tier_attempts, CLICK_TIER_POSTMESSAGE)
-        && !click_tier_attempted(tier_attempts, CLICK_TIER_FOREGROUND)
-}
-
-fn click_tier_attempted(tier_attempts: &[ActClickTierAttempt], tier: &str) -> bool {
-    tier_attempts.iter().any(|attempt| attempt.tier == tier)
-}
-
 fn click_error_data_code(error: &ErrorData) -> Option<&str> {
     error
         .data
@@ -5321,14 +5078,6 @@ fn click_tier_attempts_from_error(error: &ErrorData) -> Vec<ActClickTierAttempt>
         .cloned()
         .and_then(|attempts| serde_json::from_value(attempts).ok())
         .unwrap_or_default()
-}
-
-fn merge_click_tier_attempts(
-    mut prior_attempts: Vec<ActClickTierAttempt>,
-    current_attempts: Vec<ActClickTierAttempt>,
-) -> Vec<ActClickTierAttempt> {
-    prior_attempts.extend(current_attempts);
-    prior_attempts
 }
 
 fn elements_fingerprint_hash(elements: &[AccessibleNode]) -> Result<String, ErrorData> {

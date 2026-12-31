@@ -21,13 +21,11 @@ use synapse_perception::{ObservationInput, ObserveInclude, parse_perception_mode
 
 pub use detection::populate_detection;
 use detection::{DetectionRuntime, DetectionRuntimeConfig, default_detection_config};
-#[cfg(windows)]
 pub use ocr::ocr_result_from_web_bitmap;
 pub use ocr::{
     ReadTextCaptureSource, ResolvedReadTextRequest, effective_ocr_backend, enforce_require_text,
     read_text_request_uncached, resolve_read_text_request,
 };
-#[cfg(windows)]
 pub use ocr::{read_text_request_for_captured_bitmap, read_text_request_from_bgra};
 use search::{element_match, entity_match};
 pub use sources::{
@@ -3730,12 +3728,10 @@ pub fn observe_input(
 /// Fail-loud: an attach/tree failure flips `cdp.status` to `attach_failed` with
 /// the specific reason code and detail, and leaves `web_path = uia_only` — never
 /// a silent empty tree. Non-browser / no-port foregrounds are a no-op.
-#[cfg(windows)]
 pub async fn enrich_input_with_cdp(input: &mut ObservationInput, max_depth: u32, max_nodes: usize) {
     enrich_input_with_cdp_for_target(input, max_depth, max_nodes, None).await;
 }
 
-#[cfg(windows)]
 pub async fn enrich_input_with_cdp_for_target(
     input: &mut ObservationInput,
     max_depth: u32,
@@ -3848,7 +3844,6 @@ pub async fn enrich_input_with_cdp_for_target(
     }
 }
 
-#[cfg(windows)]
 fn foreground_web_url_hint(input: &ObservationInput) -> Option<String> {
     input
         .elements
@@ -3866,7 +3861,6 @@ fn foreground_web_url_hint(input: &ObservationInput) -> Option<String> {
         })
 }
 
-#[cfg(windows)]
 fn is_browser_url(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     [
@@ -3891,7 +3885,6 @@ const OCR_RUNTIME_RECT_PREFIX: &str = "0c0c01";
 /// Recovers browser page text through screen OCR when CDP did not yield a DOM
 /// tree. This is the degraded leg of the #687 ladder: it creates queryable text
 /// nodes and upgrades `web_path` to `ocr` only when OCR actually returned text.
-#[cfg(windows)]
 pub fn enrich_input_with_browser_ocr(input: &mut ObservationInput, max_nodes: usize) {
     if max_nodes == 0 {
         return;
@@ -3906,7 +3899,6 @@ pub fn enrich_input_with_browser_ocr(input: &mut ObservationInput, max_nodes: us
     }
 }
 
-#[cfg(windows)]
 fn log_browser_ocr_guard(
     input: &ObservationInput,
     should_full_ocr: bool,
@@ -3935,7 +3927,6 @@ fn log_browser_ocr_guard(
     );
 }
 
-#[cfg(windows)]
 fn enrich_input_with_full_browser_ocr(input: &mut ObservationInput, max_nodes: usize) {
     use synapse_core::{SensorStatus, WebPerceptionPath};
 
@@ -4012,7 +4003,6 @@ fn enrich_input_with_full_browser_ocr(input: &mut ObservationInput, max_nodes: u
     );
 }
 
-#[cfg(windows)]
 fn enrich_input_with_overlay_browser_ocr(input: &mut ObservationInput, max_nodes: usize) {
     use synapse_core::{SensorStatus, WebPerceptionPath};
 
@@ -4118,9 +4108,6 @@ fn enrich_input_with_overlay_browser_ocr(input: &mut ObservationInput, max_nodes
         "browser overlay OCR added visible top-layer text omitted by UIA"
     );
 }
-
-#[cfg(not(windows))]
-pub fn enrich_input_with_browser_ocr(_input: &mut ObservationInput, _max_nodes: usize) {}
 
 fn should_attempt_browser_ocr(input: &ObservationInput) -> bool {
     use synapse_core::WebPerceptionPath;
@@ -4576,25 +4563,6 @@ fn browser_ocr_tiles(content_region: Rect) -> Vec<Rect> {
         y = y.saturating_add(height);
     }
     tiles
-}
-
-#[cfg(not(windows))]
-#[allow(clippy::unused_async)]
-pub async fn enrich_input_with_cdp(
-    _input: &mut ObservationInput,
-    _max_depth: u32,
-    _max_nodes: usize,
-) {
-}
-
-#[cfg(not(windows))]
-#[allow(clippy::unused_async)]
-pub async fn enrich_input_with_cdp_for_target(
-    _input: &mut ObservationInput,
-    _max_depth: u32,
-    _max_nodes: usize,
-    _target_id_hint: Option<&str>,
-) {
 }
 
 fn input_limited_to_depth(mut input: ObservationInput, depth: u32) -> ObservationInput {

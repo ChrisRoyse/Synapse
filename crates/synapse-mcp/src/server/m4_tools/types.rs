@@ -61,6 +61,8 @@ pub struct ShellParams {
     #[serde(default)]
     #[schemars(range(min = 0, max = 1048576))]
     pub tail_bytes: Option<u64>,
+    #[serde(default)]
+    pub watch_files: Option<super::WatchFiles>,
 }
 
 pub(crate) fn shell_input_schema() -> Arc<Map<String, Value>> {
@@ -117,6 +119,23 @@ pub(crate) fn shell_input_schema() -> Arc<Map<String, Value>> {
                 "maxLength": 128,
                 "description": "start/status/cancel durable job id. Optional for start, required for status/cancel."
             },
+            "watch_files": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "description": "run/start. Report files the command added, edited or deleted. {} watches working_dir.",
+                "properties": {
+                    "folders": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Folders to compare before and after, absolute or relative to working_dir."
+                    },
+                    "may_change": {
+                        "type": ["array", "null"],
+                        "items": { "type": "string" },
+                        "description": "Files or folders the command is meant to change. Any other change is marked outside and fails the step inside steps."
+                    }
+                }
+            },
             "tail_bytes": {
                 "type": ["integer", "null"],
                 "minimum": 0,
@@ -141,6 +160,7 @@ pub(crate) fn shell_input_schema() -> Arc<Map<String, Value>> {
                     "args": { "$ref": "#/properties/args" },
                     "working_dir": { "$ref": "#/properties/working_dir" },
                     "env": { "$ref": "#/properties/env" },
+                    "watch_files": { "$ref": "#/properties/watch_files" },
                     "timeout_ms": { "$ref": "#/properties/timeout_ms" },
                     "execution_mode": { "$ref": "#/properties/execution_mode" },
                     "durable_timeout_ms": { "$ref": "#/properties/durable_timeout_ms" },
@@ -162,6 +182,7 @@ pub(crate) fn shell_input_schema() -> Arc<Map<String, Value>> {
                     "args": { "$ref": "#/properties/args" },
                     "working_dir": { "$ref": "#/properties/working_dir" },
                     "env": { "$ref": "#/properties/env" },
+                    "watch_files": { "$ref": "#/properties/watch_files" },
                     "timeout_ms": { "$ref": "#/properties/timeout_ms" },
                     "job_id": { "$ref": "#/properties/job_id" }
                 }
@@ -208,6 +229,11 @@ pub(crate) fn shell_input_schema() -> Arc<Map<String, Value>> {
 pub struct ShellFacadeResponse {
     pub operation: ShellOperation,
     pub source_of_truth: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_changes: Option<super::FileChanges>,
+    /// The job ended, but the list of changed files is still being made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub file_changes_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<ActRunShellResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

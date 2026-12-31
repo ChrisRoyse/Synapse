@@ -138,7 +138,6 @@ impl SynapseService {
         result.map(Json)
     }
 
-    #[cfg(windows)]
     async fn browser_frames_impl(
         &self,
         session_id: &str,
@@ -240,19 +239,6 @@ impl SynapseService {
             source_of_truth: "raw CDP Page.getFrameTree plus DOM frame-owner nodes".to_owned(),
         })
     }
-
-    #[cfg(not(windows))]
-    async fn browser_frames_impl(
-        &self,
-        _session_id: &str,
-        _window_hwnd: i64,
-        _cdp_target_id: &str,
-    ) -> Result<BrowserFramesResponse, ErrorData> {
-        Err(mcp_error(
-            synapse_core::error_codes::A11Y_NOT_AVAILABLE,
-            "browser_frames is only available on Windows in this build",
-        ))
-    }
 }
 
 fn browser_frame_entry(
@@ -294,7 +280,6 @@ fn browser_frame_entry(
     }
 }
 
-#[cfg(windows)]
 fn browser_bridge_frame_entry(
     window_hwnd: i64,
     frame: crate::chrome_debugger_bridge::ChromeDebuggerFrameEntry,
