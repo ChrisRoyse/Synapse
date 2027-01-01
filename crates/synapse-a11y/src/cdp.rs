@@ -10,9 +10,9 @@
 //!
 //! Background (research, 2026-06): since Chrome 136 the `--remote-debugging-port`
 //! switch is ignored unless paired with a non-default `--user-data-dir`, so a
-//! normally-launched Chrome on the user's primary profile can *never* expose a
-//! debug port. That is why a normal launch probes `Unreachable` and why #684
-//! must launch with a dedicated automation profile.
+//! normal profile can still own the port through Chrome's permission-based
+//! auto-connect flow. That listener returns 404 for /json/version and must
+//! leave the extension in charge of normal-profile tabs.
 
 use std::{
     collections::HashMap,
@@ -181,9 +181,9 @@ fn ok_diagnostics(process_name: &str, port: u16, checked_ports: Vec<u16>) -> Cdp
     }
 }
 
-/// Finds the debug port the browser process `pid` has open, without connecting to it.
+/// Check ownership before asking a candidate for its discovery document.
 ///
-/// Windows lists every listening socket with its owner. Connecting instead costs the
+/// Windows lists every listening socket with its owner. Probing closed ports costs the
 /// whole timeout on every call, because Windows retries a refused loopback connection
 /// for about two seconds, and would accept another program that happens to hold the port.
 #[must_use]
@@ -273,9 +273,44 @@ fn first_open_port(pid: u32, ports: &[u16]) -> Result<Option<u16>, String> {
                 u16::from_be_bytes([port[0], port[1]])
             })
             .collect::<Vec<_>>();
-        return Ok(ports.iter().copied().find(|port| open.contains(port)));
+        for port in ports.iter().copied().filter(|port| open.contains(port)) {
+            if has_http_discovery(port)
+                .map_err(|e| format!("CDP /json/version on port {port}: {e}"))?
+            {
+                return Ok(Some(port));
+            }
+        }
+        return Ok(None);
     }
     Err("the listening-port table kept growing while it was read".to_owned())
+}
+
+/// Chrome 144+ can listen on 9222 solely for auto-connect. Distinguish it
+/// without initiating a WebSocket handshake or asking for a debugging grant.
+#[cfg(windows)]
+fn has_http_discovery(port: u16) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+
+    let timeout = Duration::from_millis(250);
+    let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(
+        stream,
+        "GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut status = String::new();
+    BufReader::new(stream.take(512)).read_line(&mut status)?;
+    let mut fields = status.split_ascii_whitespace();
+    match (fields.next(), fields.next()) {
+        (Some("HTTP/1.1" | "HTTP/1.0"), Some("200")) => Ok(true),
+        (Some("HTTP/1.1" | "HTTP/1.0"), Some("404")) => Ok(false),
+        _ => Err(Error::new(
+            ErrorKind::InvalidData,
+            "unexpected HTTP discovery response",
+        )),
+    }
 }
 
 /// Linux refuses a closed loopback port at once, so asking the port itself is cheap.
