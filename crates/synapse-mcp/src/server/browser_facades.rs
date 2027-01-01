@@ -593,10 +593,12 @@ impl SynapseService {
                     .0
                     .network
                     .ok_or_else(|| missing_debugger_spec("network"))?;
-                let response = self
-                    .browser_network(Parameters(delegate), request_context)
-                    .await?
-                    .0;
+                // Keep the network dispatcher and its nested evaluate future
+                // off the stack of every browser debugger operation.
+                let response =
+                    Box::pin(self.browser_network(Parameters(delegate), request_context))
+                        .await?
+                        .0;
                 Ok(Json(browser_debugger_response(
                     BrowserDebuggerOperation::Network,
                     format!("network mode={:?}", response.mode),

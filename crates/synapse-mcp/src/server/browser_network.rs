@@ -118,7 +118,7 @@ pub enum BrowserNetworkReadMode {
     /// without attaching a debugger. No raw capture, request bodies or headers.
     Timings,
     /// Watch newly completed resources for two seconds even when the page's
-    /// retained timing buffer is full. No persistent observer or buffer reset.
+    /// retained timing buffer is full. A hidden tab may delay delivery by a minute.
     LiveTimings,
 }
 
@@ -1050,15 +1050,23 @@ impl SynapseService {
                 let expression = if live {
                     r#"new Promise((resolve, reject) => {
                         const format = FORMAT_DATA;
+                        const until = performance.now() + 2000;
                         let recent = [];
+                        const add = batch => {
+                            for (const e of batch) {
+                                if (e.responseEnd > until) continue;
+                                recent.push(e);
+                                if (recent.length > 50) recent.shift();
+                            }
+                        };
                         const observer = new PerformanceObserver(batch => {
-                            recent = recent.concat(batch.getEntries().slice(-50)).slice(-50);
+                            add(batch.getEntries());
                         });
                         observer.observe({type: "resource"});
                         setTimeout(() => {
                             try {
-                                const tail = observer.takeRecords().slice(-50);
-                                resolve(format(recent.concat(tail)));
+                                add(observer.takeRecords());
+                                resolve(format(recent));
                             } catch (err) { reject(err); }
                             finally { observer.disconnect(); }
                         }, 2000);
@@ -1070,6 +1078,9 @@ impl SynapseService {
                 let spec = crate::m1::BrowserEvaluateParams {
                     expression,
                     await_promise: Some(true),
+                    // Hidden-tab timers can be batched at minute boundaries.
+                    // The measurement window stays at two seconds.
+                    timeout_ms: live.then_some(70_000),
                     cdp_target_id: top_cdp_target_id,
                     window_hwnd: top_window_hwnd,
                     ..Default::default()
