@@ -114,6 +114,12 @@ pub enum BrowserNetworkReadMode {
     /// List captured WebSocket lifecycle/frame records.
     #[serde(rename = "websockets")]
     WebSockets,
+    /// Last 50 page-reported HTTP resource timings. Works over the extension
+    /// without attaching a debugger. No raw capture, request bodies or headers.
+    Timings,
+    /// Watch newly completed resources for two seconds even when the page's
+    /// retained timing buffer is full. No persistent observer or buffer reset.
+    LiveTimings,
 }
 
 /// Parameters for the unified `browser_network` tool (#1348): one `mode`
@@ -161,7 +167,38 @@ pub struct BrowserNetworkResponse {
     pub request: Option<BrowserNetworkRequestResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub websockets: Option<BrowserNetworkWebSocketsResponse>,
+    /// The page can control this data. Zero or unavailable status becomes null.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timings: Option<BrowserResourceTimings>,
 }
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct BrowserResourceTimings {
+    pub window_hwnd: i64,
+    pub cdp_target_id: String,
+    pub transport: String,
+    pub source: String,
+    pub entries: Vec<ResourceTiming>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceTiming {
+    pub initiator: String,
+    pub same_origin: bool,
+    pub start_ms: f64,
+    pub duration_ms: f64,
+    pub status: Option<u16>,
+}
+
+// No URLs, including paths that may contain user data. Resource Timing is
+// limited to completed entries still retained by the current document.
+const FORMAT_TIMINGS: &str = r#"list => list.slice(-50).flatMap(e => {
+    const url = new URL(e.name);
+    if (!["http:", "https:"].includes(url.protocol)) return [];
+    return [{initiator: e.initiatorType.slice(0, 40), same_origin: url.origin === location.origin,
+        start_ms: e.startTime, duration_ms: e.duration, status: e.responseStatus || null}];
+})"#;
 
 /// Parameters for `browser_network_requests` (#1081): return captured Network
 /// request records for the calling session's owned CDP target.
@@ -999,6 +1036,82 @@ impl SynapseService {
         let top_cdp_target_id = params.cdp_target_id.clone();
         let top_window_hwnd = params.window_hwnd;
         match mode {
+            BrowserNetworkReadMode::Timings | BrowserNetworkReadMode::LiveTimings => {
+                if params.request.is_some()
+                    || params.requests.is_some()
+                    || params.websockets.is_some()
+                {
+                    return Err(mcp_error(
+                        error_codes::TOOL_PARAMS_INVALID,
+                        "network timing reads accept only the optional target and window",
+                    ));
+                }
+                let live = mode == BrowserNetworkReadMode::LiveTimings;
+                let expression = if live {
+                    r#"new Promise((resolve, reject) => {
+                        const format = FORMAT_DATA;
+                        let recent = [];
+                        const observer = new PerformanceObserver(batch => {
+                            recent = recent.concat(batch.getEntries().slice(-50)).slice(-50);
+                        });
+                        observer.observe({type: "resource"});
+                        setTimeout(() => {
+                            try {
+                                const tail = observer.takeRecords().slice(-50);
+                                resolve(format(recent.concat(tail)));
+                            } catch (err) { reject(err); }
+                            finally { observer.disconnect(); }
+                        }, 2000);
+                    })"#
+                    .replace("FORMAT_DATA", FORMAT_TIMINGS)
+                } else {
+                    format!(r#"({FORMAT_TIMINGS})(performance.getEntriesByType("resource"))"#)
+                };
+                let spec = crate::m1::BrowserEvaluateParams {
+                    expression,
+                    await_promise: Some(true),
+                    cdp_target_id: top_cdp_target_id,
+                    window_hwnd: top_window_hwnd,
+                    ..Default::default()
+                };
+                let page = self
+                    .browser_evaluate(Parameters(spec), request_context)
+                    .await?
+                    .0;
+                let entries: Vec<ResourceTiming> =
+                    serde_json::from_value(page.value).map_err(|_| {
+                        ErrorData::internal_error("Invalid resource timing readback", None)
+                    })?;
+                if entries.len() > 50
+                    || entries.iter().any(|e| {
+                        e.initiator.chars().count() > 40
+                            || e.start_ms < 0.0
+                            || e.duration_ms < 0.0
+                            || e.status.is_some_and(|s| !(100..=599).contains(&s))
+                    })
+                {
+                    return Err(ErrorData::internal_error(
+                        "Invalid resource timing range",
+                        None,
+                    ));
+                }
+                Ok(Json(BrowserNetworkResponse {
+                    mode,
+                    timings: Some(BrowserResourceTimings {
+                        window_hwnd: page.window_hwnd,
+                        cdp_target_id: page.cdp_target_id,
+                        transport: page.transport,
+                        source: if live {
+                            "page_resource_observer"
+                        } else {
+                            "page_resource_timing"
+                        }
+                        .into(),
+                        entries,
+                    }),
+                    ..Default::default()
+                }))
+            }
             BrowserNetworkReadMode::Requests => {
                 let mut spec = params.requests.unwrap_or_default();
                 merge_top_level_target(
