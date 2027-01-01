@@ -408,6 +408,16 @@ impl SynapseService {
     )]
     pub async fn browser_debugger(
         &self,
+        params: Parameters<BrowserDebuggerParams>,
+        request_context: RequestContext<RoleServer>,
+    ) -> Result<Json<BrowserDebuggerResponse>, ErrorData> {
+        Box::pin(self.dispatch_debugger(params, request_context)).await
+    }
+}
+
+impl SynapseService {
+    async fn dispatch_debugger(
+        &self,
         mut params: Parameters<BrowserDebuggerParams>,
         request_context: RequestContext<RoleServer>,
     ) -> Result<Json<BrowserDebuggerResponse>, ErrorData> {
@@ -1029,7 +1039,7 @@ fn browser_debugger_response(
 /// the claim + human-foreground guards (`resolve_cdp_tab_mutation_target` /
 /// `_adopting`); the human's unrelated foreground tab is never a fallback.
 ///
-/// - `evaluate`: page-scope Runtime.evaluate in that owned tab — the same
+/// - `evaluate`: page-scope Runtime.evaluate in that owned tab â€” the same
 ///   authority the debugger-free browser_dom/browser_form/act routes already
 ///   grant over the page; the call is single-shot and leaves no persistent
 ///   instrumentation (contrast add_init_script/route/overrides).
