@@ -192,7 +192,7 @@ pub struct BrowserDebuggerResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add_style_tag: Option<BrowserAddTagResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<BrowserNetworkResponse>,
+    pub network: Option<Box<BrowserNetworkResponse>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_har: Option<BrowserNetworkHarResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -612,7 +612,7 @@ impl SynapseService {
                 Ok(Json(browser_debugger_response(
                     BrowserDebuggerOperation::Network,
                     format!("network mode={:?}", response.mode),
-                    |out| out.network = Some(response),
+                    |out| out.network = Some(Box::new(response)),
                 )))
             }
             BrowserDebuggerOperation::NetworkHar => {
